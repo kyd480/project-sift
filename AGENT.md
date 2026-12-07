@@ -2,6 +2,8 @@
 
 This document defines the Go (`1.27.4`) and Frontend (`Node 26 LTS / React 19.3 / TypeScript 6.0 / Vite 8.4`) coding standards, linting rules, architectural invariants, and verification requirements for all agents and contributors working in this repository.
 
+For a high-level walkthrough of how `pkg/sift` works (including sliding-window reading, bounded rewind, and edge-case design decisions), see [ARCHITECTURE.md](ARCHITECTURE.md).
+
 ## 1. Toolchain & Mandatory Verification
 
 * **Target Go Version**: `1.27.4` (defined in `go.mod`).

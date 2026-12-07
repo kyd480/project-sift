@@ -4,6 +4,8 @@
 
 Project Sift ingests opaque binary partner payloads, carves embedded RFC 8259 JSON documents in a single bounded-memory streaming pass, and exposes extracted schema keys and structured diagnostics to downstream consumers and operators.
 
+See [ARCHITECTURE.md](ARCHITECTURE.md) for a high-level walkthrough, data flow diagram, bounded rewind details, and edge-case design decisions, and [AGENT.md](AGENT.md) for engineering and linting standards.
+
 ## Architecture & Phase Status
 
 | Phase | Component | Status |
@@ -78,10 +80,10 @@ For in-memory slices, call `sift.ExtractBytes(ctx, data)`.
 Run all standard checks under Go `1.27.4`:
 
 ```bash
-gofmt -l ./pkg/sift
-go vet ./...
-go fix -diff ./...
-go test -v -race ./...
-go test -run=^$ -bench=. -benchmem ./pkg/sift
-go test -fuzz=FuzzExtract -fuzztime=10s ./pkg/sift
+gofmt -l ./pkg/sift                                   # List any Go files in pkg/sift not formatted per standard gofmt style (empty output = pass)
+go vet ./...                                          # Run static analysis across all packages to catch suspicious constructs and bugs
+go fix -diff ./...                                    # Preview any Go 1.27 API/syntax modernization diffs without modifying files (empty output = up to date)
+go test -v -race ./...                                # Run all unit and adversarial tests verbosely with the Go race detector enabled
+go test -run=^$ -bench=. -benchmem ./pkg/sift         # Run benchmarks only (skipping unit tests) and report throughput + heap allocations per op
+go test -fuzz=FuzzExtract -fuzztime=10s ./pkg/sift    # Fuzz-test Extract for 10s against randomized inputs and the encoding/json.Valid oracle
 ```
