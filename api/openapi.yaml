@@ -1,0 +1,535 @@
+openapi: 3.1.0
+info:
+  title: Project Sift API
+  version: 1.0.0
+  description: >
+    Binary Payload Key Extraction Pipeline API. Ingests opaque binary partner feeds,
+    carves embedded RFC 8259 JSON documents in a single bounded-memory pass, and serves
+    extracted schema keys, structured diagnostics, live SSE updates, and observability metrics.
+servers:
+  - url: /
+    description: Current server
+  - url: http://localhost:8080
+    description: Local development server
+security:
+  - {}
+  - ApiKeyAuth: []
+  - BearerAuth: []
+paths:
+  /v1/batches:
+    post:
+      summary: Upload a batch of binary payloads
+      description: >
+        Accepts a single raw binary payload (`application/octet-stream`), a 4-byte big-endian
+        length-prefixed multi-payload stream (`application/vnd.ripsim.framed`), or multi-file
+        uploads (`multipart/form-data`). Streams bytes directly to disk and enqueues async extraction.
+      operationId: uploadBatch
+      requestBody:
+        required: true
+        content:
+          application/octet-stream:
+            schema:
+              type: string
+              format: binary
+          application/vnd.ripsim.framed:
+            schema:
+              type: string
+              format: binary
+          multipart/form-data:
+            schema:
+              type: object
+              properties:
+                files:
+                  type: array
+                  items:
+                    type: string
+                    format: binary
+      responses:
+        "202":
+          description: Batch accepted for asynchronous extraction
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/UploadBatchResponse"
+        "400":
+          $ref: "#/components/responses/ErrorResponse"
+        "401":
+          $ref: "#/components/responses/ErrorResponse"
+        "413":
+          $ref: "#/components/responses/ErrorResponse"
+        "415":
+          $ref: "#/components/responses/ErrorResponse"
+        "503":
+          description: Worker queue full; retry after Retry-After seconds
+          headers:
+            Retry-After:
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+    get:
+      summary: List batch summaries
+      operationId: listBatches
+      parameters:
+        - name: limit
+          in: query
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 200
+            default: 50
+        - name: offset
+          in: query
+          schema:
+            type: integer
+            minimum: 0
+            default: 0
+        - name: status
+          in: query
+          schema:
+            $ref: "#/components/schemas/BatchStatus"
+      responses:
+        "200":
+          description: Paginated batch history
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ListBatchesResponse"
+        "400":
+          $ref: "#/components/responses/ErrorResponse"
+        "401":
+          $ref: "#/components/responses/ErrorResponse"
+
+  /v1/batches/{batchId}:
+    get:
+      summary: Get batch status, progress, and extracted keys
+      operationId: getBatch
+      parameters:
+        - name: batchId
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: keyFormat
+          in: query
+          schema:
+            type: string
+            enum: [paths, flat]
+            default: paths
+      responses:
+        "200":
+          description: Batch status and per-payload extraction results
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Batch"
+        "400":
+          $ref: "#/components/responses/ErrorResponse"
+        "401":
+          $ref: "#/components/responses/ErrorResponse"
+        "404":
+          $ref: "#/components/responses/ErrorResponse"
+
+  /v1/batches/{batchId}/events:
+    get:
+      summary: Stream live batch progress via Server-Sent Events
+      operationId: streamBatchEvents
+      parameters:
+        - name: batchId
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: keyFormat
+          in: query
+          schema:
+            type: string
+            enum: [paths, flat]
+            default: paths
+      responses:
+        "200":
+          description: SSE stream emitting snapshot, progress, payload_completed, and terminal events
+          content:
+            text/event-stream:
+              schema:
+                type: string
+        "400":
+          $ref: "#/components/responses/ErrorResponse"
+        "401":
+          $ref: "#/components/responses/ErrorResponse"
+        "404":
+          $ref: "#/components/responses/ErrorResponse"
+
+  /openapi.yaml:
+    get:
+      summary: Serve the OpenAPI 3.1 specification
+      operationId: getOpenAPI
+      responses:
+        "200":
+          description: OpenAPI YAML document
+          content:
+            application/yaml:
+              schema:
+                type: string
+
+  /healthz:
+    get:
+      summary: Liveness and SQLite readiness probe
+      operationId: healthz
+      security: []
+      responses:
+        "200":
+          description: Service healthy
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [status]
+                properties:
+                  status:
+                    type: string
+                    enum: [ok]
+        "503":
+          description: Database readiness check failed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
+
+  /metrics:
+    get:
+      summary: Structured JSON observability metrics
+      operationId: getMetrics
+      responses:
+        "200":
+          description: Current extraction and diagnostic metrics
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MetricsSnapshot"
+        "401":
+          $ref: "#/components/responses/ErrorResponse"
+
+components:
+  securitySchemes:
+    ApiKeyAuth:
+      type: apiKey
+      in: header
+      name: X-API-Key
+    BearerAuth:
+      type: http
+      scheme: bearer
+
+  responses:
+    ErrorResponse:
+      description: Error response
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorEnvelope"
+
+  schemas:
+    BatchStatus:
+      type: string
+      enum: [busy, completed, failed]
+
+    PayloadStatus:
+      type: string
+      enum: [queued, processing, completed, failed]
+
+    UploadBatchResponse:
+      type: object
+      required: [batchId, status, payloadCount, totalBytes, createdAt]
+      properties:
+        batchId:
+          type: string
+        status:
+          $ref: "#/components/schemas/BatchStatus"
+        payloadCount:
+          type: integer
+        totalBytes:
+          type: integer
+          format: int64
+        createdAt:
+          type: string
+          format: date-time
+
+    BatchProgress:
+      type: object
+      required: [totalPayloads, processedPayloads, totalBytes, bytesProcessed]
+      properties:
+        totalPayloads:
+          type: integer
+        processedPayloads:
+          type: integer
+        totalBytes:
+          type: integer
+          format: int64
+        bytesProcessed:
+          type: integer
+          format: int64
+
+    BatchSummary:
+      type: object
+      required:
+        - batchId
+        - status
+        - progress
+        - diagnosticsCount
+        - payloadsWithDiagnostics
+        - createdAt
+        - updatedAt
+      properties:
+        batchId:
+          type: string
+        status:
+          $ref: "#/components/schemas/BatchStatus"
+        progress:
+          $ref: "#/components/schemas/BatchProgress"
+        diagnosticsCount:
+          type: integer
+        payloadsWithDiagnostics:
+          type: integer
+        errorMessage:
+          type: string
+        createdAt:
+          type: string
+          format: date-time
+        updatedAt:
+          type: string
+          format: date-time
+        completedAt:
+          type: string
+          format: date-time
+
+    ListBatchesResponse:
+      type: object
+      required: [batches, total, limit, offset]
+      properties:
+        batches:
+          type: array
+          items:
+            $ref: "#/components/schemas/BatchSummary"
+        total:
+          type: integer
+        limit:
+          type: integer
+        offset:
+          type: integer
+
+    Batch:
+      allOf:
+        - $ref: "#/components/schemas/BatchSummary"
+        - type: object
+          required: [extracts]
+          properties:
+            extracts:
+              type: array
+              items:
+                $ref: "#/components/schemas/PayloadExtract"
+
+    PayloadExtract:
+      type: object
+      required:
+        - payloadIndex
+        - status
+        - sizeBytes
+        - bytesProcessed
+        - keys
+        - documents
+        - diagnostics
+        - stats
+      properties:
+        payloadIndex:
+          type: integer
+        filename:
+          type: string
+        status:
+          $ref: "#/components/schemas/PayloadStatus"
+        sizeBytes:
+          type: integer
+          format: int64
+        bytesProcessed:
+          type: integer
+          format: int64
+        keys:
+          type: array
+          items:
+            type: string
+        documents:
+          type: array
+          items:
+            $ref: "#/components/schemas/Document"
+        diagnostics:
+          type: array
+          items:
+            $ref: "#/components/schemas/PayloadDiagnostic"
+        stats:
+          $ref: "#/components/schemas/Stats"
+        errorMessage:
+          type: string
+        completedAt:
+          type: string
+          format: date-time
+
+    Document:
+      type: object
+      required: [index, startOffset, endOffset, keys]
+      properties:
+        index:
+          type: integer
+        startOffset:
+          type: integer
+          format: int64
+        endOffset:
+          type: integer
+          format: int64
+        keys:
+          type: array
+          items:
+            type: string
+
+    HexContext:
+      type: object
+      required: [startOffset, focusOffset, hex, ascii]
+      properties:
+        startOffset:
+          type: integer
+          format: int64
+        focusOffset:
+          type: integer
+          format: int64
+        hex:
+          type: string
+        ascii:
+          type: string
+
+    PayloadDiagnostic:
+      type: object
+      required: [code, offset, candidateStart, message]
+      properties:
+        code:
+          type: string
+        offset:
+          type: integer
+          format: int64
+        candidateStart:
+          type: integer
+          format: int64
+        message:
+          type: string
+        context:
+          $ref: "#/components/schemas/HexContext"
+
+    Stats:
+      type: object
+      required:
+        - bytesProcessed
+        - documentsFound
+        - falseStartsSkipped
+        - diagnosticsCount
+        - suppressedDiagnostics
+        - rewindsPerformed
+      properties:
+        bytesProcessed:
+          type: integer
+          format: int64
+        documentsFound:
+          type: integer
+        falseStartsSkipped:
+          type: integer
+        diagnosticsCount:
+          type: integer
+        suppressedDiagnostics:
+          type: integer
+        rewindsPerformed:
+          type: integer
+          format: int64
+
+    MetricsSnapshot:
+      type: object
+      required:
+        - uptimeSeconds
+        - activeWorkers
+        - queueDepth
+        - queueCapacity
+        - batchesSubmitted
+        - batchesRejectedQueueFull
+        - batchesCompleted
+        - batchesFailed
+        - payloadsProcessed
+        - payloadsFailed
+        - bytesProcessed
+        - documentsExtracted
+        - diagnosticsTotal
+        - diagnosticsByCode
+        - extractionLatencyMs
+      properties:
+        uptimeSeconds:
+          type: number
+        activeWorkers:
+          type: integer
+        queueDepth:
+          type: integer
+        queueCapacity:
+          type: integer
+        batchesSubmitted:
+          type: integer
+          format: int64
+        batchesRejectedQueueFull:
+          type: integer
+          format: int64
+        batchesCompleted:
+          type: integer
+          format: int64
+        batchesFailed:
+          type: integer
+          format: int64
+        payloadsProcessed:
+          type: integer
+          format: int64
+        payloadsFailed:
+          type: integer
+          format: int64
+        bytesProcessed:
+          type: integer
+          format: int64
+        documentsExtracted:
+          type: integer
+          format: int64
+        diagnosticsTotal:
+          type: integer
+          format: int64
+        diagnosticsByCode:
+          type: object
+          additionalProperties:
+            type: integer
+            format: int64
+        extractionLatencyMs:
+          type: object
+          required: [count, minMs, maxMs, avgMs]
+          properties:
+            count:
+              type: integer
+              format: int64
+            minMs:
+              type: number
+            maxMs:
+              type: number
+            avgMs:
+              type: number
+
+    ErrorEnvelope:
+      type: object
+      required: [error]
+      properties:
+        error:
+          type: object
+          required: [code, message]
+          properties:
+            code:
+              type: string
+            message:
+              type: string

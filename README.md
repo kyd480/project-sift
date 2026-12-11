@@ -4,14 +4,14 @@
 
 Project Sift ingests opaque binary partner payloads, carves embedded RFC 8259 JSON documents in a single bounded-memory streaming pass, and exposes extracted schema keys and structured diagnostics to downstream consumers and operators.
 
-See [ARCHITECTURE.md](ARCHITECTURE.md) for a high-level walkthrough, data flow diagram, bounded rewind details, and edge-case design decisions, and [AGENT.md](AGENT.md) for engineering and linting standards.
+See [ARCHITECTURE.md](ARCHITECTURE.md) for a high-level walkthrough, data flow diagrams, bounded rewind details, and edge-case design decisions, [API.md](API.md) (and [api/openapi.yaml](api/openapi.yaml)) for the HTTP API contract, and [AGENT.md](AGENT.md) for engineering and linting standards.
 
 ## Architecture & Phase Status
 
 | Phase | Component | Status |
 | :--- | :--- | :--- |
 | **Phase 1** | `pkg/sift` — Zero-dependency streaming binary JSON carver & key extractor | Complete |
-| **Phase 2** | `cmd/siftd` — Go `1.27.4` HTTP API, `modernc.org/sqlite` (`v1.64.x`) WAL store, worker pool, SSE, OpenAPI 3.1 | Planned |
+| **Phase 2** | `cmd/siftd` — Go `1.27.4` HTTP API, `modernc.org/sqlite` (`v1.64.x`) WAL store, worker pool, SSE, OpenAPI 3.1 | Complete |
 | **Phase 3** | `web/` — React `19.3` + TypeScript `6.0` + Vite `8.4` + Tailwind CSS `4` operator dashboard | Planned |
 | **Phase 4** | End-to-end integration tests, performance report, final docs | Planned |
 
@@ -75,12 +75,20 @@ func main() {
 
 For in-memory slices, call `sift.ExtractBytes(ctx, data)`.
 
+## Running the HTTP API Service (`cmd/siftd`)
+
+```bash
+go run ./cmd/siftd
+```
+
+The server listens on `:8080` by default (storing SQLite state in `data/sift.db` and temporary upload spools in `data/spool`), serves interactive **Swagger UI** at `http://localhost:8080/docs` (`/swagger` redirects to `/docs`), serves the OpenAPI 3.1 spec at `GET /openapi.yaml`, health probes at `GET /healthz`, and JSON metrics at `GET /metrics`. See [API.md](API.md) for full `curl` examples, SSE streaming, flags, and environment variables.
+
 ## Development & Verification
 
 Run all standard checks under Go `1.27.4`:
 
 ```bash
-gofmt -l ./pkg/sift                                   # List any Go files in pkg/sift not formatted per standard gofmt style (empty output = pass)
+gofmt -l .                                            # List any Go files not formatted per standard gofmt style (empty output = pass)
 go vet ./...                                          # Run static analysis across all packages to catch suspicious constructs and bugs
 go fix -diff ./...                                    # Preview any Go 1.27 API/syntax modernization diffs without modifying files (empty output = up to date)
 go test -v -race ./...                                # Run all unit and adversarial tests verbosely with the Go race detector enabled

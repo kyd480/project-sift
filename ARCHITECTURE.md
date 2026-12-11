@@ -165,12 +165,65 @@ This section documents how `pkg/sift` behaves on ambiguous or adversarial inputs
 
 ---
 
-## 6. Quick Orientation for Contributors & AI Agents
+## 6. Phase 2 Service Architecture (`cmd/siftd` & `internal/*`)
+
+While `pkg/sift` is a pure, stdlib-only streaming library, Phase 2 wraps it in the `siftd` HTTP service so downstream teams and the React dashboard can upload batches asynchronously, stream progress, and inspect stored keys and diagnostics without embedding Go code.
+
+### 6.1 Service Package Map
+
+| Package / File | Responsibility | Key Symbols |
+| :--- | :--- | :--- |
+| [cmd/siftd/main.go](cmd/siftd/main.go) | CLI flags, environment config, SQLite/pipeline startup, graceful `SIGINT`/`SIGTERM` shutdown | `main` |
+| [api/openapi.yaml](api/openapi.yaml) & [api/embed.go](api/embed.go) | OpenAPI 3.1 contract embedded in binary and served at `GET /openapi.yaml` | `OpenAPISpec` |
+| [internal/ingest/ingest.go](internal/ingest/ingest.go) | Streaming upload spooler (`octet-stream`, `multipart/form-data`, `vnd.ripsim.framed`) | `SpoolBatch`, `WriteFramedPayloads`, `Limits`, `DefaultLimits` |
+| [internal/store/store.go](internal/store/store.go) & [internal/store/sqlite.go](internal/store/sqlite.go) | `Store` interface + pure-Go SQLite WAL persistence and `?keyFormat` projection | `Store`, `SQLiteStore`, `OpenSQLite`, `Batch`, `PayloadExtract`, `HexContext` |
+| [internal/pipeline/service.go](internal/pipeline/service.go) | Bounded worker pool, restart recovery, progress updates, spool cleanup | `Service`, `NewService`, `UploadBatch`, `SubscribeBatch`, `CaptureHexContext` |
+| [internal/pipeline/events.go](internal/pipeline/events.go) & [internal/pipeline/metrics.go](internal/pipeline/metrics.go) | Non-blocking per-batch SSE fan-out and JSON observability metrics | `EventBroker`, `BatchEvent`, `Metrics`, `MetricsSnapshot` |
+| [internal/api/server.go](internal/api/server.go) & [internal/api/handlers.go](internal/api/handlers.go) | Stdlib `http.ServeMux` routes, CORS, request IDs, `slog` access logs, optional auth, SSE | `Server`, `NewServer`, `ServerConfig` |
+
+### 6.2 Service Data & Lifecycle Flow
+
+```mermaid
+flowchart LR
+    Client["Client / React UI"] -->|"POST /v1/batches"| HTTP["internal/api (CORS, Auth, RequestID)"]
+    HTTP -->|"Stream bytes (no io.ReadAll)"| Ingest["internal/ingest (SpoolBatch)"]
+    Ingest -->|"Write raw bytes"| Spool["Disk Spool: data/spool/{batchId}/{idx}.bin"]
+    Ingest -->|"Insert busy batch"| DB["SQLite WAL Store (internal/store)"]
+    HTTP -->|"Enqueue batchId (503 if full)"| Queue["Bounded Job Queue (default 64)"]
+    HTTP -->|"202 Accepted"| Client
+
+    Queue -->|"Workers (NumCPU)"| Worker["internal/pipeline Worker"]
+    Spool -->|"os.Open -> io.Reader"| Worker
+    Worker -->|"Extract(ctx, file)"| Core["pkg/sift Streaming Carver"]
+    Core -->|"OnProgress"| DB
+    Core -->|"OnProgress"| Broker["SSE EventBroker"]
+    Worker -->|"Capture +-32B hex context on diagnostics"| Spool
+    Worker -->|"os.Remove spool file + CompletePayload"| DB
+    Worker -->|"Record counts and latency"| Metrics["Metrics (GET /metrics)"]
+
+    Client -->|"GET /v1/batches/{id}/events"| Broker
+    Client -->|"GET /v1/batches/{id}?keyFormat=..."| DB
+```
+
+### 6.3 Phase 2 Architectural Decisions
+
+1. **Immediate disk spooling + immediate deletion after extraction**: `internal/ingest` streams uploads straight to `data/spool/{batchId}/{idx}.bin` with zero full-payload memory buffering. As soon as `pkg/sift` finishes a payload, the worker captures a compact `±32`-byte `HexContext` around each diagnostic offset (`internal/pipeline/hexcontext.go`), persists it to SQLite, and deletes the spool file immediately so disk usage stays bounded.
+2. **Bounded queue with `503` backpressure**: `UploadBatch` checks queue capacity up front and uses a non-blocking send. If the worker queue is full, it cleans up any spooled files, rolls back the DB record, and returns `503 Service Unavailable` with `Retry-After: 2`.
+3. **3-state batch status (`busy` / `completed` / `failed`)**: A batch whose payloads contain malformed/truncated JSON still finishes as `"completed"` (surfacing `diagnosticsCount`, `payloadsWithDiagnostics`, and per-payload `diagnostics[]`), while `"failed"` is reserved for unrecoverable system/I/O failures.
+4. **Race-free SSE subscription**: `SubscribeBatch` registers the channel in `EventBroker` *before* querying SQLite for the initial `snapshot`, ensuring no `payload_completed` or `batch_completed` event can slip between snapshot read and stream start.
+5. **Single-connection SQLite WAL**: `OpenSQLite` enables `WAL` + `busy_timeout=5000` and sets `SetMaxOpenConns(1)` so concurrent worker progress updates never trigger `SQLITE_BUSY` errors.
+6. **Restart recovery**: On startup, `Service.Start` scans `ListBusyBatches`: if all remaining payload spool files exist on disk, the batch is re-queued cleanly; otherwise leftover spool files are deleted and the batch is finalized as `"failed"` with `"interrupted by server restart"`.
+
+---
+
+## 7. Quick Orientation for Contributors & AI Agents
 
 1. **Before editing Go code**: Read [AGENT.md](AGENT.md) — in particular, `pkg/sift` must stay **stdlib-only**, never break the **Peek-Before-Fail** invariant, and keep `encoding/json.Valid` true on every emitted `Document` slice.
-2. **Verify every change**:
+2. **API Contract**: See [API.md](API.md) and [api/openapi.yaml](api/openapi.yaml) for endpoint payloads, SSE event schemas, and error codes.
+3. **Verify every change**:
    ```bash
-   gofmt -l ./pkg/sift
+   go list -f '{{.Imports}}' ./pkg/sift
+   gofmt -l .
    go vet ./...
    go fix -diff ./...
    go test -v -race ./...
