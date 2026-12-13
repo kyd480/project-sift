@@ -249,8 +249,6 @@ func (s *Service) UploadBatch(ctx context.Context, contentType string, body io.R
 			Status:       store.PayloadStatusQueued,
 			SizeBytes:    sp.SizeBytes,
 			Keys:         []string{},
-			FlatKeys:     []string{},
-			Documents:    []sift.Document{},
 			Diagnostics:  []store.PayloadDiagnostic{},
 			SpoolPath:    sp.SpoolPath,
 		}
@@ -300,13 +298,9 @@ func (s *Service) UploadBatch(ctx context.Context, contentType string, body io.R
 	return batch, nil
 }
 
-// GetBatch retrieves a batch formatted according to format.
-func (s *Service) GetBatch(ctx context.Context, batchID string, format sift.KeyFormat) (*store.Batch, error) {
-	b, err := s.store.GetBatch(ctx, batchID)
-	if err != nil {
-		return nil, err
-	}
-	return b.WithKeyFormat(format), nil
+// GetBatch retrieves a batch by ID.
+func (s *Service) GetBatch(ctx context.Context, batchID string) (*store.Batch, error) {
+	return s.store.GetBatch(ctx, batchID)
 }
 
 // ListBatches returns paginated batch summaries.
@@ -316,19 +310,18 @@ func (s *Service) ListBatches(ctx context.Context, filter store.ListBatchesFilte
 
 // SubscribeBatch subscribes to live events for batchID before reading the current snapshot
 // so no intermediate or terminal events can be missed.
-func (s *Service) SubscribeBatch(ctx context.Context, batchID string, format sift.KeyFormat) (*store.Batch, <-chan BatchEvent, func(), error) {
+func (s *Service) SubscribeBatch(ctx context.Context, batchID string) (*store.Batch, <-chan BatchEvent, func(), error) {
 	ch, cancel := s.broker.Subscribe(batchID)
 	b, err := s.store.GetBatch(ctx, batchID)
 	if err != nil {
 		cancel()
 		return nil, nil, nil, err
 	}
-	view := b.WithKeyFormat(format)
-	if view.Status != store.BatchStatusBusy {
+	if b.Status != store.BatchStatusBusy {
 		cancel()
-		return view, nil, func() {}, nil
+		return b, nil, func() {}, nil
 	}
-	return view, ch, cancel, nil
+	return b, ch, cancel, nil
 }
 
 // Metrics returns a point-in-time snapshot of pipeline observability metrics.
@@ -454,8 +447,6 @@ func (s *Service) processPayload(ctx context.Context, batchID string, ex store.P
 		Filename:     ex.Filename,
 		SizeBytes:    ex.SizeBytes,
 		Keys:         []string{},
-		FlatKeys:     []string{},
-		Documents:    []sift.Document{},
 		Diagnostics:  []store.PayloadDiagnostic{},
 	}
 
@@ -469,7 +460,7 @@ func (s *Service) processPayload(ctx context.Context, batchID string, ex store.P
 
 	var lastProgressBytes int64
 	opts := s.cfg.ExtractOptions
-	opts.OnProgress = func(bytesRead int64, _ int) {
+	opts.OnProgress = func(bytesRead int64) {
 		if bytesRead-lastProgressBytes < opts.ProgressInterval {
 			return
 		}
@@ -521,8 +512,6 @@ func (s *Service) processPayload(ctx context.Context, batchID string, ex store.P
 	out.Status = store.PayloadStatusCompleted
 	out.BytesProcessed = res.Stats.BytesProcessed
 	out.Keys = res.Keys
-	out.FlatKeys = res.FlatKeys
-	out.Documents = res.Documents
 	out.Diagnostics = diags
 	out.Stats = res.Stats
 
@@ -531,7 +520,7 @@ func (s *Service) processPayload(ctx context.Context, batchID string, ex store.P
 		s.cfg.Logger.Info("payload extracted with diagnostics",
 			"batchId", batchID,
 			"payloadIndex", ex.PayloadIndex,
-			"documentsFound", len(res.Documents),
+			"keysFound", len(res.Keys),
 			"diagnosticsCount", len(diags),
 		)
 	}

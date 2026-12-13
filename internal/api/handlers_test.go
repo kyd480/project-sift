@@ -72,12 +72,9 @@ func newTestServer(t *testing.T, cfg pipeline.Config, srvCfg ServerConfig) (*htt
 	return ts, svc, st, spoolDir
 }
 
-func pollBatchCompleted(t *testing.T, baseURL, batchID, keyFormat string) store.Batch {
+func pollBatchCompleted(t *testing.T, baseURL, batchID string) store.Batch {
 	t.Helper()
 	url := baseURL + "/v1/batches/" + batchID
-	if keyFormat != "" {
-		url += "?keyFormat=" + keyFormat
-	}
 	deadline := time.Now().Add(5 * time.Second)
 	for time.Now().Before(deadline) {
 		resp, err := http.Get(url)
@@ -118,7 +115,7 @@ func TestEndToEndSamplePayloadsAndContentTypes(t *testing.T) {
 	_ = json.NewDecoder(resp.Body).Decode(&upA)
 	_ = resp.Body.Close()
 
-	bA := pollBatchCompleted(t, ts.URL, upA.BatchID, "paths")
+	bA := pollBatchCompleted(t, ts.URL, upA.BatchID)
 	if bA.Status != store.BatchStatusCompleted || len(bA.Extracts) != 1 || !slices.Equal(bA.Extracts[0].Keys, []string{"orderId"}) {
 		t.Fatalf("unexpected octet-stream batch: %+v", bA)
 	}
@@ -148,20 +145,15 @@ func TestEndToEndSamplePayloadsAndContentTypes(t *testing.T) {
 	_ = json.NewDecoder(resp2.Body).Decode(&upMP)
 	_ = resp2.Body.Close()
 
-	bMPPaths := pollBatchCompleted(t, ts.URL, upMP.BatchID, "paths")
-	if !slices.Equal(bMPPaths.Extracts[0].Keys, []string{"orderId"}) {
-		t.Errorf("multipart A paths = %v", bMPPaths.Extracts[0].Keys)
+	bMP := pollBatchCompleted(t, ts.URL, upMP.BatchID)
+	if !slices.Equal(bMP.Extracts[0].Keys, []string{"orderId"}) {
+		t.Errorf("multipart A keys = %v", bMP.Extracts[0].Keys)
 	}
-	if !slices.Equal(bMPPaths.Extracts[1].Keys, []string{"sku", "qty", "warehouse", "warehouse.zone"}) {
-		t.Errorf("multipart B paths = %v", bMPPaths.Extracts[1].Keys)
+	if !slices.Equal(bMP.Extracts[1].Keys, []string{"sku", "qty", "warehouse", "zone"}) {
+		t.Errorf("multipart B keys = %v", bMP.Extracts[1].Keys)
 	}
-	if !slices.Equal(bMPPaths.Extracts[2].Keys, []string{"note", "status"}) {
-		t.Errorf("multipart C paths = %v", bMPPaths.Extracts[2].Keys)
-	}
-
-	bMPFlat := pollBatchCompleted(t, ts.URL, upMP.BatchID, "flat")
-	if !slices.Equal(bMPFlat.Extracts[1].Keys, []string{"sku", "qty", "warehouse", "zone"}) {
-		t.Errorf("multipart B flat = %v", bMPFlat.Extracts[1].Keys)
+	if !slices.Equal(bMP.Extracts[2].Keys, []string{"note", "status"}) {
+		t.Errorf("multipart C keys = %v", bMP.Extracts[2].Keys)
 	}
 
 	// 3. application/vnd.ripsim.framed
@@ -178,7 +170,7 @@ func TestEndToEndSamplePayloadsAndContentTypes(t *testing.T) {
 	_ = json.NewDecoder(resp3.Body).Decode(&upF)
 	_ = resp3.Body.Close()
 
-	bF := pollBatchCompleted(t, ts.URL, upF.BatchID, "paths")
+	bF := pollBatchCompleted(t, ts.URL, upF.BatchID)
 	if len(bF.Extracts) != 2 || !slices.Equal(bF.Extracts[1].Keys, []string{"note", "status"}) {
 		t.Fatalf("unexpected framed batch: %+v", bF)
 	}
@@ -196,7 +188,7 @@ func TestMalformedDiagnosticsHexContextAndMetrics(t *testing.T) {
 	_ = json.NewDecoder(resp.Body).Decode(&up)
 	_ = resp.Body.Close()
 
-	b := pollBatchCompleted(t, ts.URL, up.BatchID, "paths")
+	b := pollBatchCompleted(t, ts.URL, up.BatchID)
 	// Status remains strictly "completed" even when payloads contain malformed JSON diagnostics.
 	if b.Status != store.BatchStatusCompleted {
 		t.Fatalf("Status = %q, want completed", b.Status)
@@ -502,11 +494,11 @@ func TestRestartRecovery(t *testing.T) {
 	ts := httptest.NewServer(NewServer(svc, ServerConfig{Logger: slog.New(slog.NewTextHandler(io.Discard, nil))}))
 	defer ts.Close()
 
-	b1 := pollBatchCompleted(t, ts.URL, "b_intact", "paths")
+	b1 := pollBatchCompleted(t, ts.URL, "b_intact")
 	if b1.Status != store.BatchStatusCompleted || !slices.Equal(b1.Extracts[0].Keys, []string{"recovered"}) {
 		t.Fatalf("recovered batch mismatch: %+v", b1)
 	}
-	b2 := pollBatchCompleted(t, ts.URL, "b_lost", "paths")
+	b2 := pollBatchCompleted(t, ts.URL, "b_lost")
 	if b2.Status != store.BatchStatusFailed || !strings.Contains(b2.ErrorMessage, "restart") {
 		t.Fatalf("lost batch mismatch: %+v", b2)
 	}

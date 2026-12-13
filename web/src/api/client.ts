@@ -3,7 +3,6 @@ import {
   type Batch,
   type BatchStatus,
   type HealthResponse,
-  type KeyFormat,
   type ListBatchesResponse,
   type MetricsSnapshot,
   type UploadBatchResponse,
@@ -111,13 +110,8 @@ export async function listBatches(
   return requestJSON<ListBatchesResponse>(path, init);
 }
 
-export async function getBatch(
-  batchId: string,
-  keyFormat: KeyFormat,
-  signal?: AbortSignal,
-): Promise<Batch> {
-  const query = new URLSearchParams({ keyFormat });
-  const path = `/v1/batches/${encodeURIComponent(batchId)}?${query.toString()}`;
+export async function getBatch(batchId: string, signal?: AbortSignal): Promise<Batch> {
+  const path = `/v1/batches/${encodeURIComponent(batchId)}`;
   const init: RequestInit = { method: 'GET' };
   if (signal) {
     init.signal = signal;
@@ -141,9 +135,8 @@ export async function getMetrics(signal?: AbortSignal): Promise<MetricsSnapshot>
   return requestJSON<MetricsSnapshot>('/metrics', init);
 }
 
-export function batchEventsUrl(batchId: string, keyFormat: KeyFormat): string {
-  const query = new URLSearchParams({ keyFormat });
-  return `${apiBase()}/v1/batches/${encodeURIComponent(batchId)}/events?${query.toString()}`;
+export function batchEventsUrl(batchId: string): string {
+  return `${apiBase()}/v1/batches/${encodeURIComponent(batchId)}/events`;
 }
 
 export function formatApiErrorMessage(err: unknown): string {

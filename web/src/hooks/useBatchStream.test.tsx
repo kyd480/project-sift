@@ -63,15 +63,12 @@ function makeBatch(
         sizeBytes: 100,
         bytesProcessed,
         keys: status === 'completed' ? ['orderId'] : [],
-        documents: [],
         diagnostics: [],
         stats: {
           bytesProcessed,
-          documentsFound: status === 'completed' ? 1 : 0,
           falseStartsSkipped: 0,
           diagnosticsCount: 0,
           suppressedDiagnostics: 0,
-          rewindsPerformed: 0,
         },
       },
     ],
@@ -92,12 +89,12 @@ describe('useBatchStream', () => {
   it('streams snapshot -> progress -> batch_completed events and closes cleanly on unmount', () => {
     const onTerminal = vi.fn();
     const { result, unmount } = renderHook(() =>
-      useBatchStream('b_stream', 'paths', { knownStatus: 'busy', onTerminal }),
+      useBatchStream('b_stream', { knownStatus: 'busy', onTerminal }),
     );
 
     const es = MockEventSource.instances[0];
     expect(es).toBeDefined();
-    expect(es?.url).toBe('/v1/batches/b_stream/events?keyFormat=paths');
+    expect(es?.url).toBe('/v1/batches/b_stream/events');
 
     act(() => {
       es?.emit('snapshot', {
@@ -161,7 +158,7 @@ describe('useBatchStream', () => {
 
     const onTerminal = vi.fn();
     const { result } = renderHook(() =>
-      useBatchStream('b_stream', 'paths', { knownStatus: 'busy', onTerminal }),
+      useBatchStream('b_stream', { knownStatus: 'busy', onTerminal }),
     );
 
     const es = MockEventSource.instances[0];
@@ -173,65 +170,31 @@ describe('useBatchStream', () => {
       expect(result.current.batch?.status).toBe('completed');
     });
     expect(es?.closed).toBe(true);
-    expect(fetchSpy).toHaveBeenCalledWith(
-      '/v1/batches/b_stream?keyFormat=paths',
-      expect.any(Object),
-    );
+    expect(fetchSpy).toHaveBeenCalledWith('/v1/batches/b_stream', expect.any(Object));
     expect(onTerminal).toHaveBeenCalledTimes(1);
   });
 
-  it('uses single REST GET without EventSource or onTerminal for completed batches and keyFormat toggles', async () => {
-    const pathsBatch = makeBatch('completed', 1, 100);
-    const flatBatch: Batch = {
-      ...pathsBatch,
-      extracts: pathsBatch.extracts.map((ex) => ({ ...ex, keys: ['flatKey'] })),
-    };
+  it('uses single REST GET without EventSource or onTerminal for completed batches', async () => {
+    const completedBatch = makeBatch('completed', 1, 100);
 
-    const fetchSpy = vi
-      .spyOn(globalThis, 'fetch')
-      .mockResolvedValueOnce(
-        new Response(JSON.stringify(pathsBatch), {
-          status: 200,
-          headers: { 'Content-Type': 'application/json' },
-        }),
-      )
-      .mockResolvedValueOnce(
-        new Response(JSON.stringify(flatBatch), {
-          status: 200,
-          headers: { 'Content-Type': 'application/json' },
-        }),
-      );
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(
+      new Response(JSON.stringify(completedBatch), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      }),
+    );
 
     const onTerminal = vi.fn();
-    const { result, rerender } = renderHook(
-      ({ format }: { format: 'paths' | 'flat' }) =>
-        useBatchStream('b_stream', format, { knownStatus: 'completed', onTerminal }),
-      { initialProps: { format: 'paths' as 'paths' | 'flat' } },
+    const { result } = renderHook(() =>
+      useBatchStream('b_stream', { knownStatus: 'completed', onTerminal }),
     );
 
     await waitFor(() => {
       expect(result.current.batch?.extracts[0]?.keys).toEqual(['orderId']);
     });
     expect(MockEventSource.instances).toHaveLength(0);
-    expect(fetchSpy).toHaveBeenCalledWith(
-      '/v1/batches/b_stream?keyFormat=paths',
-      expect.any(Object),
-    );
-    expect(onTerminal).not.toHaveBeenCalled();
-
-    // Switch keyFormat to flat: preserves existing batch without flicker and only fetches ?keyFormat=flat.
-    rerender({ format: 'flat' });
-    expect(result.current.batch?.batchId).toBe('b_stream');
-
-    await waitFor(() => {
-      expect(result.current.batch?.extracts[0]?.keys).toEqual(['flatKey']);
-    });
-    expect(MockEventSource.instances).toHaveLength(0);
-    expect(fetchSpy).toHaveBeenCalledTimes(2);
-    expect(fetchSpy).toHaveBeenLastCalledWith(
-      '/v1/batches/b_stream?keyFormat=flat',
-      expect.any(Object),
-    );
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
+    expect(fetchSpy).toHaveBeenCalledWith('/v1/batches/b_stream', expect.any(Object));
     expect(onTerminal).not.toHaveBeenCalled();
   });
 });

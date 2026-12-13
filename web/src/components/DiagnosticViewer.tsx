@@ -24,7 +24,7 @@ const DIAGNOSTIC_META: Record<string, DiagnosticGuide> = {
   malformed_json: {
     title: 'Malformed JSON Candidate',
     impact:
-      'Unexpected syntax prevented this JSON object or array from closing cleanly. Staged keys from this fragment were discarded; scanning continued for any valid JSON later in the payload.',
+      'Unexpected syntax prevented this JSON object from closing cleanly. Staged keys from this fragment were discarded; scanning continued for any valid JSON later in the payload.',
   },
   truncated_json: {
     title: 'Truncated JSON at End of Stream',
@@ -51,13 +51,8 @@ const DIAGNOSTIC_META: Record<string, DiagnosticGuide> = {
     impact:
       'A single candidate exceeded MaxKeysPerDoc (100,000 keys) and was aborted to prevent unbounded map growth.',
   },
-  rewind_budget_exhausted: {
-    title: 'Rewind Window Exceeded After Stray Bracket',
-    impact:
-      "A stray '[' preceded an object larger than MaxRewindBytes (64 KiB) before failing, so Project Sift skipped rewinding to preserve O(1) memory.",
-  },
   no_json_found: {
-    title: 'No Valid JSON Documents Found',
+    title: 'No Valid JSON Objects Found',
     impact:
       'The stream finished scanning with zero complete RFC 8259 JSON objects committed (binary false starts such as {BB were ignored).',
   },

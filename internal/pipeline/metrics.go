@@ -29,7 +29,6 @@ type MetricsSnapshot struct {
 	PayloadsProcessed        int64            `json:"payloadsProcessed"`
 	PayloadsFailed           int64            `json:"payloadsFailed"`
 	BytesProcessed           int64            `json:"bytesProcessed"`
-	DocumentsExtracted       int64            `json:"documentsExtracted"`
 	DiagnosticsTotal         int64            `json:"diagnosticsTotal"`
 	DiagnosticsByCode        map[string]int64 `json:"diagnosticsByCode"`
 	ExtractionLatencyMs      LatencySummary   `json:"extractionLatencyMs"`
@@ -48,7 +47,6 @@ type Metrics struct {
 	payloadsProcessed int64
 	payloadsFailed    int64
 	bytesProcessed    int64
-	docsExtracted     int64
 	diagnosticsTotal  int64
 	diagnosticsByCode map[string]int64
 	latencyCount      int64
@@ -103,8 +101,6 @@ func (m *Metrics) RecordPayloadCompleted(ex store.PayloadExtract, dur time.Durat
 		m.payloadsProcessed++
 	}
 	m.bytesProcessed += ex.BytesProcessed
-	docCount := max(ex.Stats.DocumentsFound, len(ex.Documents))
-	m.docsExtracted += int64(docCount)
 	m.diagnosticsTotal += int64(len(ex.Diagnostics))
 	for _, d := range ex.Diagnostics {
 		m.diagnosticsByCode[string(d.Code)]++
@@ -144,7 +140,6 @@ func (m *Metrics) Snapshot(queueDepth int) MetricsSnapshot {
 		PayloadsProcessed:        m.payloadsProcessed,
 		PayloadsFailed:           m.payloadsFailed,
 		BytesProcessed:           m.bytesProcessed,
-		DocumentsExtracted:       m.docsExtracted,
 		DiagnosticsTotal:         m.diagnosticsTotal,
 		DiagnosticsByCode:        byCode,
 		ExtractionLatencyMs: LatencySummary{

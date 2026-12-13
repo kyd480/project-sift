@@ -24,8 +24,8 @@ func TestAdversarialBraceStorm(t *testing.T) {
 	if !slices.Equal(res.Keys, []string{"ok"}) {
 		t.Fatalf("Keys = %v, want [ok]", res.Keys)
 	}
-	if len(res.Documents) != 1 {
-		t.Fatalf("len(Documents) = %d, want 1", len(res.Documents))
+	if res.Stats.FalseStartsSkipped != stormSize {
+		t.Fatalf("FalseStartsSkipped = %d, want %d", res.Stats.FalseStartsSkipped, stormSize)
 	}
 }
 
@@ -42,9 +42,6 @@ func TestAdversarialBracketStorm(t *testing.T) {
 	if !slices.Equal(res.Keys, []string{"ok"}) {
 		t.Fatalf("Keys = %v, want [ok]", res.Keys)
 	}
-	if len(res.Documents) != 1 {
-		t.Fatalf("len(Documents) = %d, want 1", len(res.Documents))
-	}
 }
 
 func TestAdversarialRepeatedStrayBracket(t *testing.T) {
@@ -56,57 +53,11 @@ func TestAdversarialRepeatedStrayBracket(t *testing.T) {
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	maxDocs := DefaultOptions().MaxDocuments
-	if res.Stats.DocumentsFound != repeats {
-		t.Fatalf("DocumentsFound = %d, want %d", res.Stats.DocumentsFound, repeats)
-	}
-	if len(res.Documents) != maxDocs {
-		t.Fatalf("len(Documents) = %d, want %d", len(res.Documents), maxDocs)
-	}
-	if res.Stats.SuppressedDocuments != repeats-maxDocs {
-		t.Fatalf("SuppressedDocuments = %d, want %d", res.Stats.SuppressedDocuments, repeats-maxDocs)
-	}
 	if !slices.Equal(res.Keys, []string{"a"}) {
 		t.Fatalf("Keys = %v, want [a]", res.Keys)
 	}
-	if res.Stats.RewindsPerformed != repeats {
-		t.Errorf("RewindsPerformed = %d, want %d", res.Stats.RewindsPerformed, repeats)
-	}
-}
-
-func TestMaxDocumentsCapPreservesKeys(t *testing.T) {
-	const totalDocs = 200
-	var sb strings.Builder
-	for i := range totalDocs - 1 {
-		if i > 0 {
-			sb.WriteByte(0x00)
-		}
-		sb.WriteString(`{"common":1}`)
-	}
-	sb.WriteByte(0x00)
-	sb.WriteString(`{"common":1,"tail":{"leaf":true}}`)
-
-	res, err := ExtractBytes(t.Context(), []byte(sb.String()))
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	maxDocs := DefaultOptions().MaxDocuments
-	if res.Stats.DocumentsFound != totalDocs {
-		t.Fatalf("DocumentsFound = %d, want %d", res.Stats.DocumentsFound, totalDocs)
-	}
-	if len(res.Documents) != maxDocs {
-		t.Fatalf("len(Documents) = %d, want %d", len(res.Documents), maxDocs)
-	}
-	if res.Stats.SuppressedDocuments != totalDocs-maxDocs {
-		t.Fatalf("SuppressedDocuments = %d, want %d", res.Stats.SuppressedDocuments, totalDocs-maxDocs)
-	}
-	wantPaths := []string{"common", "tail", "tail.leaf"}
-	if !slices.Equal(res.Keys, wantPaths) {
-		t.Fatalf("Keys = %v, want %v (keys from suppressed docs must still be extracted)", res.Keys, wantPaths)
-	}
-	wantFlat := []string{"common", "tail", "leaf"}
-	if !slices.Equal(res.FlatKeys, wantFlat) {
-		t.Fatalf("FlatKeys = %v, want %v", res.FlatKeys, wantFlat)
+	if len(res.Diagnostics) != 0 {
+		t.Fatalf("Diagnostics = %+v, want empty", res.Diagnostics)
 	}
 }
 
@@ -122,17 +73,23 @@ func TestAdversarialDeepNesting(t *testing.T) {
 		sb.WriteByte('}')
 	}
 
-	res, err := ExtractBytes(t.Context(), []byte(sb.String()))
+	raw := []byte(sb.String())
+	ext := NewExtractor(DefaultOptions())
+	var committed int
+	res, err := ext.extract(t.Context(), bytes.NewReader(raw), func(startOffset, endOffset int64) {
+		committed++
+		if !json.Valid(raw[startOffset:endOffset]) {
+			t.Fatalf("carved subtree object [%d,%d) is not valid JSON", startOffset, endOffset)
+		}
+	})
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
 	if len(res.Diagnostics) == 0 || res.Diagnostics[0].Code != DiagDepthLimitExceeded {
 		t.Fatalf("expected DiagDepthLimitExceeded, got %+v", res.Diagnostics)
 	}
-	for _, doc := range res.Documents {
-		if !json.Valid([]byte(sb.String())[doc.StartOffset:doc.EndOffset]) {
-			t.Fatalf("carved subtree document [%d,%d) is not valid JSON", doc.StartOffset, doc.EndOffset)
-		}
+	if committed != 1 {
+		t.Fatalf("expected 1 innermost valid subtree object, got %d", committed)
 	}
 }
 
@@ -156,8 +113,8 @@ func TestAdversarialKeyExplosion(t *testing.T) {
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	if len(res.Documents) != 0 {
-		t.Fatalf("expected 0 docs when key limit exceeded, got %d", len(res.Documents))
+	if len(res.Keys) != 0 {
+		t.Fatalf("expected 0 keys when key limit exceeded, got %v", res.Keys)
 	}
 	if len(res.Diagnostics) == 0 || res.Diagnostics[0].Code != DiagKeyLimitExceeded {
 		t.Fatalf("expected DiagKeyLimitExceeded, got %+v", res.Diagnostics)
@@ -209,7 +166,7 @@ func (r *repeatingStream) Read(p []byte) (int, error) {
 
 func TestLargeStreamingPayload100MiB(t *testing.T) {
 	const totalSize = 100 * 1024 * 1024
-	// 1 MiB chunk = binary noise + embedded JSON doc.
+	// 1 MiB chunk = binary noise + embedded JSON object.
 	chunkSize := 1024 * 1024
 	chunk := bytes.Repeat([]byte{0xAA, 0xBB, 0x00, 0x7B, 0x42}, chunkSize/5)
 	doc := []byte(`{"batch":"stream","metrics":{"ok":true}}`)
@@ -233,10 +190,7 @@ func TestLargeStreamingPayload100MiB(t *testing.T) {
 	if res.Stats.BytesProcessed != totalSize {
 		t.Fatalf("BytesProcessed = %d, want %d", res.Stats.BytesProcessed, totalSize)
 	}
-	if res.Stats.DocumentsFound != 100 {
-		t.Fatalf("DocumentsFound = %d, want 100", res.Stats.DocumentsFound)
-	}
-	if !slices.Equal(res.Keys, []string{"batch", "metrics", "metrics.ok"}) {
+	if !slices.Equal(res.Keys, []string{"batch", "metrics", "ok"}) {
 		t.Fatalf("Keys = %v", res.Keys)
 	}
 	if memAfter.HeapAlloc > memBefore.HeapAlloc+32*1024*1024 {
@@ -255,8 +209,8 @@ func BenchmarkExtractSamplePayloads(b *testing.B) {
 	ext := NewExtractor(DefaultOptions())
 	for b.Loop() {
 		res, err := ext.ExtractBytes(b.Context(), combined)
-		if err != nil || len(res.Documents) != 3 {
-			b.Fatalf("unexpected result: docs=%d err=%v", len(res.Documents), err)
+		if err != nil || len(res.Keys) != 7 {
+			b.Fatalf("unexpected result: keys=%d err=%v", len(res.Keys), err)
 		}
 	}
 }
@@ -276,7 +230,7 @@ func BenchmarkExtract10MiBStream(b *testing.B) {
 	ext := NewExtractor(DefaultOptions())
 	for b.Loop() {
 		res, err := ext.ExtractBytes(b.Context(), payload)
-		if err != nil || len(res.Documents) == 0 {
+		if err != nil || len(res.Keys) == 0 {
 			b.Fatalf("unexpected result: err=%v", err)
 		}
 	}
@@ -293,7 +247,7 @@ func BenchmarkExtractBraceStorm(b *testing.B) {
 	ext := NewExtractor(DefaultOptions())
 	for b.Loop() {
 		res, err := ext.ExtractBytes(b.Context(), payload)
-		if err != nil || len(res.Documents) != 1 {
+		if err != nil || len(res.Keys) != 1 {
 			b.Fatalf("unexpected result: err=%v", err)
 		}
 	}
@@ -330,7 +284,15 @@ func FuzzExtract(f *testing.F) {
 	ext := NewExtractor(opts)
 
 	f.Fuzz(func(t *testing.T, data []byte) {
-		res, err := ext.ExtractBytes(t.Context(), data)
+		res, err := ext.extract(t.Context(), bytes.NewReader(data), func(startOffset, endOffset int64) {
+			if startOffset < 0 || endOffset > int64(len(data)) || startOffset >= endOffset {
+				t.Fatalf("invalid carved object range [%d, %d) for len %d", startOffset, endOffset, len(data))
+			}
+			slice := data[startOffset:endOffset]
+			if !json.Valid(slice) {
+				t.Fatalf("slice %q is not valid JSON according to encoding/json.Valid", slice)
+			}
+		})
 		if err != nil {
 			t.Fatalf("unexpected error: %v", err)
 		}
@@ -339,15 +301,6 @@ func FuzzExtract(f *testing.F) {
 		}
 		if len(res.Diagnostics) > opts.MaxDiagnostics {
 			t.Fatalf("len(Diagnostics) = %d > %d", len(res.Diagnostics), opts.MaxDiagnostics)
-		}
-		for i, doc := range res.Documents {
-			if doc.StartOffset < 0 || doc.EndOffset > int64(len(data)) || doc.StartOffset >= doc.EndOffset {
-				t.Fatalf("doc %d invalid range [%d, %d) for len %d", i, doc.StartOffset, doc.EndOffset, len(data))
-			}
-			slice := data[doc.StartOffset:doc.EndOffset]
-			if !json.Valid(slice) {
-				t.Fatalf("doc %d slice %q is not valid JSON according to encoding/json.Valid", i, slice)
-			}
 		}
 	})
 }

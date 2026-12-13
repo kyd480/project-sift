@@ -13,7 +13,6 @@ import (
 	"github.com/ripsim/project-sift/internal/ingest"
 	"github.com/ripsim/project-sift/internal/pipeline"
 	"github.com/ripsim/project-sift/internal/store"
-	"github.com/ripsim/project-sift/pkg/sift"
 )
 
 func contextWithRequestID(ctx context.Context, reqID string) context.Context {
@@ -159,13 +158,7 @@ func (s *Server) handleGetBatch(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	format, ok := parseKeyFormat(r.URL.Query().Get("keyFormat"))
-	if !ok {
-		writeError(w, http.StatusBadRequest, "invalid_query", "keyFormat must be 'paths' or 'flat'")
-		return
-	}
-
-	b, err := s.svc.GetBatch(r.Context(), batchID, format)
+	b, err := s.svc.GetBatch(r.Context(), batchID)
 	if err != nil {
 		if errors.Is(err, store.ErrNotFound) {
 			writeError(w, http.StatusNotFound, "batch_not_found", fmt.Sprintf("batch %q not found", batchID))
@@ -186,13 +179,7 @@ func (s *Server) handleBatchEvents(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	format, ok := parseKeyFormat(r.URL.Query().Get("keyFormat"))
-	if !ok {
-		writeError(w, http.StatusBadRequest, "invalid_query", "keyFormat must be 'paths' or 'flat'")
-		return
-	}
-
-	view, ch, cancel, err := s.svc.SubscribeBatch(r.Context(), batchID, format)
+	view, ch, cancel, err := s.svc.SubscribeBatch(r.Context(), batchID)
 	if err != nil {
 		if errors.Is(err, store.ErrNotFound) {
 			writeError(w, http.StatusNotFound, "batch_not_found", fmt.Sprintf("batch %q not found", batchID))
@@ -264,9 +251,6 @@ func (s *Server) handleBatchEvents(w http.ResponseWriter, r *http.Request) {
 			if !open {
 				return
 			}
-			if evt.Batch != nil {
-				evt.Batch = evt.Batch.WithKeyFormat(format)
-			}
 			if err := writeSSEEvent(w, rc, evt); err != nil {
 				return
 			}
@@ -303,17 +287,6 @@ func (s *Server) handleHealthz(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleMetrics(w http.ResponseWriter, _ *http.Request) {
 	writeJSON(w, http.StatusOK, s.svc.Metrics())
-}
-
-func parseKeyFormat(raw string) (sift.KeyFormat, bool) {
-	switch raw {
-	case "", string(sift.KeyFormatPaths):
-		return sift.KeyFormatPaths, true
-	case string(sift.KeyFormatFlat):
-		return sift.KeyFormatFlat, true
-	default:
-		return "", false
-	}
 }
 
 func writeSSEEvent(w http.ResponseWriter, rc *http.ResponseController, evt pipeline.BatchEvent) error {

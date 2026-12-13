@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/ripsim/project-sift/pkg/sift"
 	_ "modernc.org/sqlite" // Register pure-Go SQLite database/sql driver.
 )
 
@@ -16,12 +15,6 @@ const schemaSQL = `
 CREATE TABLE IF NOT EXISTS batches (
 	batch_id TEXT PRIMARY KEY,
 	status TEXT NOT NULL,
-	total_payloads INTEGER NOT NULL,
-	processed_payloads INTEGER NOT NULL DEFAULT 0,
-	total_bytes INTEGER NOT NULL DEFAULT 0,
-	bytes_processed INTEGER NOT NULL DEFAULT 0,
-	diagnostics_count INTEGER NOT NULL DEFAULT 0,
-	payloads_with_diagnostics INTEGER NOT NULL DEFAULT 0,
 	error_message TEXT NOT NULL DEFAULT '',
 	created_at TEXT NOT NULL,
 	updated_at TEXT NOT NULL,
@@ -39,8 +32,6 @@ CREATE TABLE IF NOT EXISTS payloads (
 	size_bytes INTEGER NOT NULL DEFAULT 0,
 	bytes_processed INTEGER NOT NULL DEFAULT 0,
 	keys_json TEXT NOT NULL DEFAULT '[]',
-	flat_keys_json TEXT NOT NULL DEFAULT '[]',
-	documents_json TEXT NOT NULL DEFAULT '[]',
 	diagnostics_json TEXT NOT NULL DEFAULT '[]',
 	diagnostics_count INTEGER NOT NULL DEFAULT 0,
 	stats_json TEXT NOT NULL DEFAULT '{}',
@@ -130,17 +121,10 @@ func (s *SQLiteStore) CreateBatch(ctx context.Context, batch *Batch) error {
 
 	_, err = tx.ExecContext(ctx, `
 		INSERT INTO batches (
-			batch_id, status, total_payloads, processed_payloads, total_bytes, bytes_processed,
-			diagnostics_count, payloads_with_diagnostics, error_message, created_at, updated_at, completed_at
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			batch_id, status, error_message, created_at, updated_at, completed_at
+		) VALUES (?, ?, ?, ?, ?, ?)`,
 		batch.BatchID,
 		string(batch.Status),
-		batch.Progress.TotalPayloads,
-		batch.Progress.ProcessedPayloads,
-		batch.Progress.TotalBytes,
-		batch.Progress.BytesProcessed,
-		batch.DiagnosticsCount,
-		batch.PayloadsWithDiagnostics,
 		batch.ErrorMessage,
 		batch.CreatedAt.UTC().Format(time.RFC3339Nano),
 		batch.UpdatedAt.UTC().Format(time.RFC3339Nano),
@@ -151,7 +135,7 @@ func (s *SQLiteStore) CreateBatch(ctx context.Context, batch *Batch) error {
 	}
 
 	for _, ex := range batch.Extracts {
-		keysJSON, flatJSON, docsJSON, diagsJSON, statsJSON, err := marshalExtractFields(ex)
+		keysJSON, diagsJSON, statsJSON, err := marshalExtractFields(ex)
 		if err != nil {
 			return err
 		}
@@ -162,9 +146,9 @@ func (s *SQLiteStore) CreateBatch(ctx context.Context, batch *Batch) error {
 		_, err = tx.ExecContext(ctx, `
 			INSERT INTO payloads (
 				batch_id, payload_index, filename, status, size_bytes, bytes_processed,
-				keys_json, flat_keys_json, documents_json, diagnostics_json, diagnostics_count,
+				keys_json, diagnostics_json, diagnostics_count,
 				stats_json, error_message, spool_path, completed_at
-			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 			batch.BatchID,
 			ex.PayloadIndex,
 			ex.Filename,
@@ -172,8 +156,6 @@ func (s *SQLiteStore) CreateBatch(ctx context.Context, batch *Batch) error {
 			ex.SizeBytes,
 			ex.BytesProcessed,
 			keysJSON,
-			flatJSON,
-			docsJSON,
 			diagsJSON,
 			len(ex.Diagnostics),
 			statsJSON,
@@ -205,14 +187,13 @@ func (s *SQLiteStore) DeleteBatch(ctx context.Context, batchID string) error {
 	return nil
 }
 
-// GetBatch loads a batch and all of its ordered payload extracts.
+// GetBatch loads a batch and all of its ordered payload extracts, computing rollup aggregates from payloads.
 func (s *SQLiteStore) GetBatch(ctx context.Context, batchID string) (*Batch, error) {
 	row := s.db.QueryRowContext(ctx, `
-		SELECT batch_id, status, total_payloads, processed_payloads, total_bytes, bytes_processed,
-			diagnostics_count, payloads_with_diagnostics, error_message, created_at, updated_at, completed_at
+		SELECT batch_id, status, error_message, created_at, updated_at, completed_at
 		FROM batches WHERE batch_id = ?`, batchID)
 
-	b, err := scanBatchRow(row)
+	b, err := scanBatchBaseRow(row)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, ErrNotFound
@@ -225,6 +206,7 @@ func (s *SQLiteStore) GetBatch(ctx context.Context, batchID string) (*Batch, err
 		return nil, err
 	}
 	b.Extracts = extracts
+	populateBatchAggregates(b)
 	return b, nil
 }
 
@@ -250,23 +232,40 @@ func (s *SQLiteStore) ListBatches(ctx context.Context, filter ListBatchesFilter)
 		return nil, 0, fmt.Errorf("store: count batches: %w", countErr)
 	}
 
-	var rows *sql.Rows
-	var err error
+	whereClause := ""
+	args := make([]any, 0, 5)
 	if filter.Status != "" {
-		rows, err = s.db.QueryContext(ctx, `
-			SELECT batch_id, status, total_payloads, processed_payloads, total_bytes, bytes_processed,
-				diagnostics_count, payloads_with_diagnostics, error_message, created_at, updated_at, completed_at
-			FROM batches WHERE status = ?
-			ORDER BY created_at DESC LIMIT ? OFFSET ?`,
-			string(filter.Status), limit, offset)
-	} else {
-		rows, err = s.db.QueryContext(ctx, `
-			SELECT batch_id, status, total_payloads, processed_payloads, total_bytes, bytes_processed,
-				diagnostics_count, payloads_with_diagnostics, error_message, created_at, updated_at, completed_at
-			FROM batches
-			ORDER BY created_at DESC LIMIT ? OFFSET ?`,
-			limit, offset)
+		whereClause = "WHERE status = ?"
+		args = append(args, string(filter.Status))
 	}
+	args = append(args, limit, offset, string(PayloadStatusCompleted), string(PayloadStatusFailed))
+
+	query := fmt.Sprintf(`
+		WITH page AS (
+			SELECT batch_id, status, error_message, created_at, updated_at, completed_at
+			FROM batches
+			%s
+			ORDER BY created_at DESC LIMIT ? OFFSET ?
+		)
+		SELECT
+			page.batch_id,
+			page.status,
+			COUNT(p.payload_index) AS total_payloads,
+			COALESCE(SUM(CASE WHEN p.status IN (?, ?) THEN 1 ELSE 0 END), 0) AS processed_payloads,
+			COALESCE(SUM(p.size_bytes), 0) AS total_bytes,
+			COALESCE(SUM(p.bytes_processed), 0) AS bytes_processed,
+			COALESCE(SUM(p.diagnostics_count), 0) AS diagnostics_count,
+			COALESCE(SUM(CASE WHEN p.diagnostics_count > 0 THEN 1 ELSE 0 END), 0) AS payloads_with_diagnostics,
+			page.error_message,
+			page.created_at,
+			page.updated_at,
+			page.completed_at
+		FROM page
+		LEFT JOIN payloads p ON p.batch_id = page.batch_id
+		GROUP BY page.batch_id, page.status, page.error_message, page.created_at, page.updated_at, page.completed_at
+		ORDER BY page.created_at DESC`, whereClause)
+
+	rows, err := s.db.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, 0, fmt.Errorf("store: list batches: %w", err)
 	}
@@ -274,7 +273,7 @@ func (s *SQLiteStore) ListBatches(ctx context.Context, filter ListBatchesFilter)
 
 	batches := make([]Batch, 0)
 	for rows.Next() {
-		b, err := scanBatchRow(rows)
+		b, err := scanBatchSummaryRow(rows)
 		if err != nil {
 			return nil, 0, fmt.Errorf("store: scan batch row: %w", err)
 		}
@@ -287,7 +286,7 @@ func (s *SQLiteStore) ListBatches(ctx context.Context, filter ListBatchesFilter)
 	return batches, total, nil
 }
 
-// UpdatePayloadProgress updates the byte progress of an in-flight payload and recomputes batch bytesProcessed.
+// UpdatePayloadProgress updates the byte progress of an in-flight payload and touches batches.updated_at.
 func (s *SQLiteStore) UpdatePayloadProgress(ctx context.Context, batchID string, payloadIndex int, bytesProcessed int64) error {
 	now := time.Now().UTC().Format(time.RFC3339Nano)
 	tx, err := s.db.BeginTx(ctx, nil)
@@ -321,12 +320,11 @@ func (s *SQLiteStore) UpdatePayloadProgress(ctx context.Context, batchID string,
 
 	if _, err := tx.ExecContext(ctx, `
 		UPDATE batches
-		SET bytes_processed = (SELECT COALESCE(SUM(bytes_processed), 0) FROM payloads WHERE batch_id = ?),
-			updated_at = ?
+		SET updated_at = ?
 		WHERE batch_id = ?`,
-		batchID, now, batchID,
+		now, batchID,
 	); err != nil {
-		return fmt.Errorf("store: recompute batch progress: %w", err)
+		return fmt.Errorf("store: touch batch updated_at: %w", err)
 	}
 
 	if err := tx.Commit(); err != nil {
@@ -335,7 +333,7 @@ func (s *SQLiteStore) UpdatePayloadProgress(ctx context.Context, batchID string,
 	return nil
 }
 
-// CompletePayload persists the final extraction output for one payload and updates parent batch aggregates.
+// CompletePayload persists the final extraction output for one payload and touches batches.updated_at.
 func (s *SQLiteStore) CompletePayload(ctx context.Context, batchID string, extract PayloadExtract) error {
 	nowTime := time.Now().UTC()
 	if extract.CompletedAt == nil {
@@ -343,7 +341,7 @@ func (s *SQLiteStore) CompletePayload(ctx context.Context, batchID string, extra
 	}
 	nowStr := nowTime.Format(time.RFC3339Nano)
 
-	keysJSON, flatJSON, docsJSON, diagsJSON, statsJSON, err := marshalExtractFields(extract)
+	keysJSON, diagsJSON, statsJSON, err := marshalExtractFields(extract)
 	if err != nil {
 		return err
 	}
@@ -358,15 +356,13 @@ func (s *SQLiteStore) CompletePayload(ctx context.Context, batchID string, extra
 
 	res, err := tx.ExecContext(ctx, `
 		UPDATE payloads
-		SET status = ?, bytes_processed = ?, keys_json = ?, flat_keys_json = ?,
-			documents_json = ?, diagnostics_json = ?, diagnostics_count = ?,
+		SET status = ?, bytes_processed = ?, keys_json = ?,
+			diagnostics_json = ?, diagnostics_count = ?,
 			stats_json = ?, error_message = ?, completed_at = ?
 		WHERE batch_id = ? AND payload_index = ?`,
 		string(extract.Status),
 		extract.BytesProcessed,
 		keysJSON,
-		flatJSON,
-		docsJSON,
 		diagsJSON,
 		len(extract.Diagnostics),
 		statsJSON,
@@ -384,20 +380,12 @@ func (s *SQLiteStore) CompletePayload(ctx context.Context, batchID string, extra
 
 	if _, err := tx.ExecContext(ctx, `
 		UPDATE batches
-		SET bytes_processed = (SELECT COALESCE(SUM(bytes_processed), 0) FROM payloads WHERE batch_id = ?),
-			processed_payloads = (SELECT COUNT(*) FROM payloads WHERE batch_id = ? AND status IN (?, ?)),
-			diagnostics_count = (SELECT COALESCE(SUM(diagnostics_count), 0) FROM payloads WHERE batch_id = ?),
-			payloads_with_diagnostics = (SELECT COUNT(*) FROM payloads WHERE batch_id = ? AND diagnostics_count > 0),
-			updated_at = ?
+		SET updated_at = ?
 		WHERE batch_id = ?`,
-		batchID,
-		batchID, string(PayloadStatusCompleted), string(PayloadStatusFailed),
-		batchID,
-		batchID,
 		nowStr,
 		batchID,
 	); err != nil {
-		return fmt.Errorf("store: update batch aggregates: %w", err)
+		return fmt.Errorf("store: touch batch updated_at: %w", err)
 	}
 
 	if err := tx.Commit(); err != nil {
@@ -428,8 +416,7 @@ func (s *SQLiteStore) FinalizeBatch(ctx context.Context, batchID string, status 
 // ordered oldest-first for restart recovery.
 func (s *SQLiteStore) ListBusyBatches(ctx context.Context) ([]Batch, error) {
 	rows, err := s.db.QueryContext(ctx, `
-		SELECT batch_id, status, total_payloads, processed_payloads, total_bytes, bytes_processed,
-			diagnostics_count, payloads_with_diagnostics, error_message, created_at, updated_at, completed_at
+		SELECT batch_id, status, error_message, created_at, updated_at, completed_at
 		FROM batches WHERE status = ? ORDER BY created_at ASC`, string(BatchStatusBusy))
 	if err != nil {
 		return nil, fmt.Errorf("store: list busy batches: %w", err)
@@ -438,7 +425,7 @@ func (s *SQLiteStore) ListBusyBatches(ctx context.Context) ([]Batch, error) {
 
 	var batches []Batch
 	for rows.Next() {
-		b, err := scanBatchRow(rows)
+		b, err := scanBatchBaseRow(rows)
 		if err != nil {
 			return nil, fmt.Errorf("store: scan busy batch: %w", err)
 		}
@@ -454,6 +441,7 @@ func (s *SQLiteStore) ListBusyBatches(ctx context.Context) ([]Batch, error) {
 			return nil, err
 		}
 		batches[i].Extracts = extracts
+		populateBatchAggregates(&batches[i])
 	}
 	if batches == nil {
 		return []Batch{}, nil
@@ -464,7 +452,7 @@ func (s *SQLiteStore) ListBusyBatches(ctx context.Context) ([]Batch, error) {
 func (s *SQLiteStore) loadPayloads(ctx context.Context, batchID string) ([]PayloadExtract, error) {
 	rows, err := s.db.QueryContext(ctx, `
 		SELECT payload_index, filename, status, size_bytes, bytes_processed,
-			keys_json, flat_keys_json, documents_json, diagnostics_json, stats_json,
+			keys_json, diagnostics_json, stats_json,
 			error_message, spool_path, completed_at
 		FROM payloads WHERE batch_id = ? ORDER BY payload_index ASC`, batchID)
 	if err != nil {
@@ -476,7 +464,7 @@ func (s *SQLiteStore) loadPayloads(ctx context.Context, batchID string) ([]Paylo
 	for rows.Next() {
 		var ex PayloadExtract
 		var statusStr string
-		var keysJSON, flatJSON, docsJSON, diagsJSON, statsJSON string
+		var keysJSON, diagsJSON, statsJSON string
 		var completedAt sql.NullString
 
 		if err := rows.Scan(
@@ -486,8 +474,6 @@ func (s *SQLiteStore) loadPayloads(ctx context.Context, batchID string) ([]Paylo
 			&ex.SizeBytes,
 			&ex.BytesProcessed,
 			&keysJSON,
-			&flatJSON,
-			&docsJSON,
 			&diagsJSON,
 			&statsJSON,
 			&ex.ErrorMessage,
@@ -498,7 +484,7 @@ func (s *SQLiteStore) loadPayloads(ctx context.Context, batchID string) ([]Paylo
 		}
 		ex.Status = PayloadStatus(statusStr)
 
-		if err := unmarshalExtractFields(&ex, keysJSON, flatJSON, docsJSON, diagsJSON, statsJSON); err != nil {
+		if err := unmarshalExtractFields(&ex, keysJSON, diagsJSON, statsJSON); err != nil {
 			return nil, err
 		}
 		if completedAt.Valid && completedAt.String != "" {
@@ -520,7 +506,26 @@ type rowScanner interface {
 	Scan(dest ...any) error
 }
 
-func scanBatchRow(row rowScanner) (*Batch, error) {
+func scanBatchBaseRow(row rowScanner) (*Batch, error) {
+	var b Batch
+	var statusStr, createdStr, updatedStr string
+	var completedAt sql.NullString
+
+	err := row.Scan(
+		&b.BatchID,
+		&statusStr,
+		&b.ErrorMessage,
+		&createdStr,
+		&updatedStr,
+		&completedAt,
+	)
+	if err != nil {
+		return nil, err
+	}
+	return finalizeScannedBatch(&b, statusStr, createdStr, updatedStr, completedAt)
+}
+
+func scanBatchSummaryRow(row rowScanner) (*Batch, error) {
 	var b Batch
 	var statusStr, createdStr, updatedStr string
 	var completedAt sql.NullString
@@ -542,6 +547,11 @@ func scanBatchRow(row rowScanner) (*Batch, error) {
 	if err != nil {
 		return nil, err
 	}
+	return finalizeScannedBatch(&b, statusStr, createdStr, updatedStr, completedAt)
+}
+
+func finalizeScannedBatch(b *Batch, statusStr, createdStr, updatedStr string, completedAt sql.NullString) (*Batch, error) {
+	var err error
 	b.Status = BatchStatus(statusStr)
 
 	b.CreatedAt, err = time.Parse(time.RFC3339Nano, createdStr)
@@ -559,16 +569,34 @@ func scanBatchRow(row rowScanner) (*Batch, error) {
 		}
 		b.CompletedAt = &t
 	}
-	return &b, nil
+	return b, nil
 }
 
-func marshalExtractFields(ex PayloadExtract) (keysJSON, flatJSON, docsJSON, diagsJSON, statsJSON string, err error) {
-	keys := nonNilStrings(ex.Keys)
-	flat := nonNilStrings(ex.FlatKeys)
-	docs := ex.Documents
-	if docs == nil {
-		docs = []sift.Document{}
+func populateBatchAggregates(b *Batch) {
+	var progress BatchProgress
+	var diagnosticsCount int
+	var payloadsWithDiagnostics int
+
+	progress.TotalPayloads = len(b.Extracts)
+	for _, ex := range b.Extracts {
+		progress.TotalBytes += ex.SizeBytes
+		progress.BytesProcessed += ex.BytesProcessed
+		if ex.Status == PayloadStatusCompleted || ex.Status == PayloadStatusFailed {
+			progress.ProcessedPayloads++
+		}
+		if len(ex.Diagnostics) > 0 {
+			diagnosticsCount += len(ex.Diagnostics)
+			payloadsWithDiagnostics++
+		}
 	}
+
+	b.Progress = progress
+	b.DiagnosticsCount = diagnosticsCount
+	b.PayloadsWithDiagnostics = payloadsWithDiagnostics
+}
+
+func marshalExtractFields(ex PayloadExtract) (keysJSON, diagsJSON, statsJSON string, err error) {
+	keys := nonNilStrings(ex.Keys)
 	diags := ex.Diagnostics
 	if diags == nil {
 		diags = []PayloadDiagnostic{}
@@ -576,45 +604,25 @@ func marshalExtractFields(ex PayloadExtract) (keysJSON, flatJSON, docsJSON, diag
 
 	bKeys, err := json.Marshal(keys)
 	if err != nil {
-		return "", "", "", "", "", fmt.Errorf("store: marshal keys: %w", err)
-	}
-	bFlat, err := json.Marshal(flat)
-	if err != nil {
-		return "", "", "", "", "", fmt.Errorf("store: marshal flat keys: %w", err)
-	}
-	bDocs, err := json.Marshal(docs)
-	if err != nil {
-		return "", "", "", "", "", fmt.Errorf("store: marshal documents: %w", err)
+		return "", "", "", fmt.Errorf("store: marshal keys: %w", err)
 	}
 	bDiags, err := json.Marshal(diags)
 	if err != nil {
-		return "", "", "", "", "", fmt.Errorf("store: marshal diagnostics: %w", err)
+		return "", "", "", fmt.Errorf("store: marshal diagnostics: %w", err)
 	}
 	bStats, err := json.Marshal(ex.Stats)
 	if err != nil {
-		return "", "", "", "", "", fmt.Errorf("store: marshal stats: %w", err)
+		return "", "", "", fmt.Errorf("store: marshal stats: %w", err)
 	}
-	return string(bKeys), string(bFlat), string(bDocs), string(bDiags), string(bStats), nil
+	return string(bKeys), string(bDiags), string(bStats), nil
 }
 
-func unmarshalExtractFields(ex *PayloadExtract, keysJSON, flatJSON, docsJSON, diagsJSON, statsJSON string) error {
+func unmarshalExtractFields(ex *PayloadExtract, keysJSON, diagsJSON, statsJSON string) error {
 	if err := json.Unmarshal([]byte(keysJSON), &ex.Keys); err != nil {
 		return fmt.Errorf("store: unmarshal keys: %w", err)
 	}
 	if ex.Keys == nil {
 		ex.Keys = []string{}
-	}
-	if err := json.Unmarshal([]byte(flatJSON), &ex.FlatKeys); err != nil {
-		return fmt.Errorf("store: unmarshal flat keys: %w", err)
-	}
-	if ex.FlatKeys == nil {
-		ex.FlatKeys = []string{}
-	}
-	if err := json.Unmarshal([]byte(docsJSON), &ex.Documents); err != nil {
-		return fmt.Errorf("store: unmarshal documents: %w", err)
-	}
-	if ex.Documents == nil {
-		ex.Documents = []sift.Document{}
 	}
 	if err := json.Unmarshal([]byte(diagsJSON), &ex.Diagnostics); err != nil {
 		return fmt.Errorf("store: unmarshal diagnostics: %w", err)

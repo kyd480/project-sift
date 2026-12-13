@@ -1,7 +1,7 @@
 # Project Sift — HTTP API Guide (`siftd`)
 
 > **Machine-readable contract**: [api/openapi.yaml](api/openapi.yaml) (also served live at `GET /openapi.yaml`).  
-> **Architecture & design rationale**: [ARCHITECTURE.md](ARCHITECTURE.md).
+> **Architecture & design decisions**: [ARCHITECTURE.md](ARCHITECTURE.md) and [DECISIONS.md](DECISIONS.md).
 
 This guide explains how to run `siftd`, upload binary partner feeds, monitor live batch progress, and consume extracted keys and diagnostics.
 
@@ -46,8 +46,8 @@ Flags take precedence over environment variables.
 | :--- | :--- |
 | `POST /v1/batches` | Upload 1 or many binary payloads (`202 Accepted`) |
 | `GET /v1/batches` | Paginated batch history (`?limit=50&offset=0&status=`) |
-| `GET /v1/batches/{batchId}` | Batch progress, per-payload keys, documents, diagnostics (`?keyFormat=paths\|flat`) |
-| `GET /v1/batches/{batchId}/events` | Live Server-Sent Events stream (`?keyFormat=paths\|flat`) |
+| `GET /v1/batches/{batchId}` | Batch progress, per-payload extracted flat keys, diagnostics |
+| `GET /v1/batches/{batchId}/events` | Live Server-Sent Events stream |
 | `GET /docs` | Interactive Swagger UI (`/swagger` redirects here; open in browser at `http://localhost:8080/docs`) |
 | `GET /openapi.yaml` | OpenAPI 3.1 YAML specification |
 | `GET /healthz` | Liveness + SQLite readiness check (`200` / `503`) |
@@ -99,12 +99,12 @@ Go helpers for encoding framed streams are provided in `ingest.WriteFramedPayloa
 
 ---
 
-## 5. Polling & Key Formats (`GET /v1/batches/{batchId}`)
+## 5. Polling Results (`GET /v1/batches/{batchId}`)
 
-Pass `?keyFormat=paths` (default) for canonical dot-bracket paths, or `?keyFormat=flat` for flat deduplicated field names:
+Returns batch status, aggregate progress counters, and per-payload flat extracted keys (`keys[]`), diagnostics, and stats:
 
 ```bash
-curl "http://localhost:8080/v1/batches/b_7f3a92c10e44?keyFormat=paths"
+curl "http://localhost:8080/v1/batches/b_7f3a92c10e44"
 ```
 
 ```json
@@ -130,7 +130,6 @@ curl "http://localhost:8080/v1/batches/b_7f3a92c10e44?keyFormat=paths"
       "sizeBytes": 58,
       "bytesProcessed": 58,
       "keys": [],
-      "documents": [],
       "diagnostics": [
         {
           "code": "malformed_json",
@@ -147,11 +146,9 @@ curl "http://localhost:8080/v1/batches/b_7f3a92c10e44?keyFormat=paths"
       ],
       "stats": {
         "bytesProcessed": 58,
-        "documentsFound": 0,
         "falseStartsSkipped": 0,
         "diagnosticsCount": 1,
-        "suppressedDiagnostics": 0,
-        "rewindsPerformed": 0
+        "suppressedDiagnostics": 0
       },
       "completedAt": "2026-12-10T22:40:00.012Z"
     }
@@ -196,7 +193,6 @@ If a client connects after the batch has already finished, the server sends `sna
   "payloadsProcessed": 5,
   "payloadsFailed": 0,
   "bytesProcessed": 1048576,
-  "documentsExtracted": 12,
   "diagnosticsTotal": 1,
   "diagnosticsByCode": {
     "malformed_json": 1

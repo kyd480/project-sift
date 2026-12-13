@@ -4,7 +4,6 @@ package store
 import (
 	"context"
 	"errors"
-	"slices"
 	"time"
 
 	"github.com/ripsim/project-sift/pkg/sift"
@@ -62,8 +61,6 @@ type PayloadExtract struct {
 	SizeBytes      int64               `json:"sizeBytes"`
 	BytesProcessed int64               `json:"bytesProcessed"`
 	Keys           []string            `json:"keys"`
-	FlatKeys       []string            `json:"-"`
-	Documents      []sift.Document     `json:"documents"`
 	Diagnostics    []PayloadDiagnostic `json:"diagnostics"`
 	Stats          sift.Stats          `json:"stats"`
 	ErrorMessage   string              `json:"errorMessage,omitempty"`
@@ -106,57 +103,9 @@ type Store interface {
 	Close() error
 }
 
-// WithKeyFormat returns a copy of b whose Keys fields reflect the requested KeyFormat
-// without mutating b. All returned slices are guaranteed to be non-nil.
-func (b *Batch) WithKeyFormat(format sift.KeyFormat) *Batch {
-	if b == nil {
-		return nil
-	}
-	cp := *b
-	if len(b.Extracts) == 0 {
-		cp.Extracts = []PayloadExtract{}
-		return &cp
-	}
-
-	cp.Extracts = make([]PayloadExtract, len(b.Extracts))
-	for i, ex := range b.Extracts {
-		exCopy := ex
-		if format == sift.KeyFormatFlat {
-			exCopy.Keys = nonNilStrings(ex.FlatKeys)
-		} else {
-			exCopy.Keys = nonNilStrings(ex.Keys)
-		}
-		exCopy.FlatKeys = nonNilStrings(ex.FlatKeys)
-
-		if len(ex.Documents) == 0 {
-			exCopy.Documents = []sift.Document{}
-		} else {
-			exCopy.Documents = make([]sift.Document, len(ex.Documents))
-			for j, doc := range ex.Documents {
-				docCopy := doc
-				if format == sift.KeyFormatFlat {
-					docCopy.Keys = nonNilStrings(doc.FlatKeys)
-				} else {
-					docCopy.Keys = nonNilStrings(doc.Keys)
-				}
-				docCopy.FlatKeys = nonNilStrings(doc.FlatKeys)
-				exCopy.Documents[j] = docCopy
-			}
-		}
-
-		if len(ex.Diagnostics) == 0 {
-			exCopy.Diagnostics = []PayloadDiagnostic{}
-		} else {
-			exCopy.Diagnostics = slices.Clone(ex.Diagnostics)
-		}
-		cp.Extracts[i] = exCopy
-	}
-	return &cp
-}
-
 func nonNilStrings(s []string) []string {
 	if len(s) == 0 {
 		return []string{}
 	}
-	return slices.Clone(s)
+	return s
 }

@@ -4,8 +4,8 @@ info:
   version: 1.0.0
   description: >
     Binary Payload Key Extraction Pipeline API. Ingests opaque binary partner feeds,
-    carves embedded RFC 8259 JSON documents in a single bounded-memory pass, and serves
-    extracted schema keys, structured diagnostics, live SSE updates, and observability metrics.
+    carves embedded RFC 8259 JSON objects in a single bounded-memory pass, and serves
+    extracted flat schema keys, structured diagnostics, live SSE updates, and observability metrics.
 servers:
   - url: /
     description: Current server
@@ -122,12 +122,6 @@ paths:
           required: true
           schema:
             type: string
-        - name: keyFormat
-          in: query
-          schema:
-            type: string
-            enum: [paths, flat]
-            default: paths
       responses:
         "200":
           description: Batch status and per-payload extraction results
@@ -152,12 +146,6 @@ paths:
           required: true
           schema:
             type: string
-        - name: keyFormat
-          in: query
-          schema:
-            type: string
-            enum: [paths, flat]
-            default: paths
       responses:
         "200":
           description: SSE stream emitting snapshot, progress, payload_completed, and terminal events
@@ -348,7 +336,6 @@ components:
         - sizeBytes
         - bytesProcessed
         - keys
-        - documents
         - diagnostics
         - stats
       properties:
@@ -366,12 +353,9 @@ components:
           format: int64
         keys:
           type: array
+          description: Deduplicated flat field keys in encounter order (e.g. ["sku", "qty", "warehouse", "zone"])
           items:
             type: string
-        documents:
-          type: array
-          items:
-            $ref: "#/components/schemas/Document"
         diagnostics:
           type: array
           items:
@@ -383,23 +367,6 @@ components:
         completedAt:
           type: string
           format: date-time
-
-    Document:
-      type: object
-      required: [index, startOffset, endOffset, keys]
-      properties:
-        index:
-          type: integer
-        startOffset:
-          type: integer
-          format: int64
-        endOffset:
-          type: integer
-          format: int64
-        keys:
-          type: array
-          items:
-            type: string
 
     HexContext:
       type: object
@@ -437,29 +404,19 @@ components:
       type: object
       required:
         - bytesProcessed
-        - documentsFound
         - falseStartsSkipped
         - diagnosticsCount
         - suppressedDiagnostics
-        - suppressedDocuments
-        - rewindsPerformed
       properties:
         bytesProcessed:
           type: integer
           format: int64
-        documentsFound:
-          type: integer
         falseStartsSkipped:
           type: integer
         diagnosticsCount:
           type: integer
         suppressedDiagnostics:
           type: integer
-        suppressedDocuments:
-          type: integer
-        rewindsPerformed:
-          type: integer
-          format: int64
 
     MetricsSnapshot:
       type: object
@@ -475,7 +432,6 @@ components:
         - payloadsProcessed
         - payloadsFailed
         - bytesProcessed
-        - documentsExtracted
         - diagnosticsTotal
         - diagnosticsByCode
         - extractionLatencyMs
@@ -507,9 +463,6 @@ components:
           type: integer
           format: int64
         bytesProcessed:
-          type: integer
-          format: int64
-        documentsExtracted:
           type: integer
           format: int64
         diagnosticsTotal:

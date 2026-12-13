@@ -2,17 +2,17 @@
 
 This document defines the Go (`1.27.4`) and Frontend (`Node 26 LTS / React 19.3 / TypeScript 6.0 / Vite 8.4`) coding standards, linting rules, architectural invariants, and verification requirements for all agents and contributors working in this repository.
 
-For a high-level walkthrough of how `pkg/sift` works (including sliding-window reading, bounded rewind, and edge-case design decisions), see [ARCHITECTURE.md](ARCHITECTURE.md).
+For a high-level walkthrough of how `pkg/sift` works (including single-pass buffered reading and edge-case design decisions), see [ARCHITECTURE.md](ARCHITECTURE.md) and [DECISIONS.md](DECISIONS.md).
 
 ## 1. Toolchain & Mandatory Verification
 
 * **Target Go Version**: `1.27.4` (defined in `go.mod`).
 * **Zero External Dependencies in `pkg/sift`**: The core extraction library (`pkg/sift`) MUST remain strictly Go standard library only. Keep third-party dependencies (e.g., SQLite drivers for `cmd/siftd`) out of `pkg/sift`.
 * **Required Checks Before Finishing Any Go Change**:
-  1. `gofmt -l .` (must produce no output)
-  2. `go vet ./...` (must pass with 0 issues)
-  3. `go fix -diff ./...` (must produce no pending modernizations)
-  4. `go test -race ./...` (must pass with zero data races)
+  1. `gofmt -l cmd internal pkg` (must produce no output)
+  2. `go vet ./cmd/... ./internal/... ./pkg/...` (must pass with 0 issues)
+  3. `go fix -diff ./cmd/... ./internal/... ./pkg/...` (must produce no pending modernizations)
+  4. `go test -race ./cmd/... ./internal/... ./pkg/...` (must pass with zero data races)
   5. When modifying parser, reader, or extraction code: also run `go test -run=^$ -bench=. -benchmem ./pkg/sift` and `go test -fuzz=FuzzExtract -fuzztime=5s ./pkg/sift`.
 
 ## 2. Effective Go & Modern Go 1.27 Standards
@@ -33,7 +33,7 @@ Follow [Effective Go](https://go.dev/doc/effective_go) and [Go Code Review Comme
   * Never ignore returned errors (`_ = ...` is only acceptable for guaranteed no-op cleanup or after an explicit `PeekByte` validation where `ReadByte` cannot fail).
   * Wrap errors with context using `fmt.Errorf("...: %w", err)` and inspect errors using `errors.Is` / `errors.As`.
   * Never `panic` on malformed, truncated, or adversarial inputs — return structured diagnostics or explicit errors.
-  * Initialize exported slices returned in JSON payloads (`Keys`, `FlatKeys`, `Documents`, `Diagnostics`) as non-nil empty slices (`[]T{}`) so JSON marshals as `[]` rather than `null`.
+  * Initialize exported slices returned in JSON payloads (`Keys`, `Diagnostics`) as non-nil empty slices (`[]T{}`) so JSON marshals as `[]` rather than `null`.
 
 ## 3. Concurrency, Streaming & Resource Guardrails
 
@@ -42,7 +42,7 @@ Follow [Effective Go](https://go.dev/doc/effective_go) and [Go Code Review Comme
 * **Bounded Memory & CPU**:
   * Never call `io.ReadAll` on partner payloads. Always stream incrementally with bounded buffers.
   * Avoid recursion on untrusted input depth; use explicit iterative stacks bounded by `Options.MaxDepth`.
-  * Enforce all configured limits (`MaxDepth`, `MaxKeyBytes`, `MaxStringBytes`, `MaxNumberBytes`, `MaxKeysPerDoc`, `MaxDiagnostics`, `MaxDocuments`, `MaxRewindBytes`).
+  * Enforce all configured limits (`MaxDepth`, `MaxKeyBytes`, `MaxStringBytes`, `MaxNumberBytes`, `MaxKeysPerDoc`, `MaxDiagnostics`).
   * Avoid per-byte or per-false-start heap allocations on hot paths (preserve zero-alloc false-start rejection).
 * **Bounded Concurrency (Phase 2+)**: Use bounded worker pools, explicit timeouts on HTTP servers/clients (`ReadHeaderTimeout`, `IdleTimeout`), and cancel/drain goroutines cleanly on shutdown.
 
@@ -50,10 +50,10 @@ Follow [Effective Go](https://go.dev/doc/effective_go) and [Go Code Review Comme
 
 Do not break these invariants in `pkg/sift`:
 
-1. **Peek-Before-Fail Lexical Invariant**: Whenever a candidate fails on an unexpected byte (including invalid UTF-8 continuation bytes, invalid escapes, invalid number syntax, or unexpected delimiters), the offending byte MUST be inspected with `PeekByte()` and left unconsumed so adjacent `{` or `[` JSON documents are never swallowed.
-2. **Best-Effort Valid-Document Extraction**: Stage keys per candidate and commit them to `Result` only when the root container closes cleanly as valid RFC 8259 JSON. Record truncated or malformed plausible JSON candidates in `Diagnostics` without polluting `Keys`.
-3. **JSON Oracle Invariant**: For every `Document` emitted in `Result.Documents`, `data[doc.StartOffset:doc.EndOffset]` MUST satisfy `encoding/json.Valid`.
-4. **Canonical Collision-Free Paths**: Simple keys join with `.`, arrays append `[]`, and keys containing `.`, `[`, `]`, `"`, `\`, or control bytes `< 0x20` MUST be bracket-quoted (`["..."]`) via `strconv.Quote`.
+1. **Peek-Before-Fail Lexical Invariant**: Whenever a candidate fails on an unexpected byte (including invalid UTF-8 continuation bytes, invalid escapes, invalid number syntax, or unexpected delimiters), the offending byte MUST be inspected with `PeekByte()` and left unconsumed so adjacent `{` JSON objects are never swallowed.
+2. **Best-Effort Valid-Object Extraction**: Stage flat keys per candidate and commit them to `Result` only when the root `{...}` object closes cleanly as valid RFC 8259 JSON. Record truncated or malformed plausible JSON candidates in `Diagnostics` without polluting `Keys`.
+3. **JSON Oracle Invariant**: For every carved object committed during fuzzing (`FuzzExtract` via `extract` commit hook), `data[startOffset:endOffset]` MUST satisfy `encoding/json.Valid`.
+4. **Deduplicated Flat Keys**: Extract key strings verbatim in encounter order across nested objects and arrays of objects without mutating key text, deduplicating via `keySet`.
 
 ## 5. Testing Standards
 

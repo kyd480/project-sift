@@ -1,18 +1,16 @@
 import { useState } from 'react';
-import type { Batch, KeyFormat, PayloadExtract } from '../api/types.ts';
+import type { Batch, PayloadExtract } from '../api/types.ts';
 import type { StreamTransportMode } from '../hooks/useBatchStream.ts';
 import { formatBytes, formatTimestamp } from '../utils/hex.ts';
 import { statusBadgeClasses } from '../utils/status.ts';
 import { DiagnosticViewer, type ScopedDiagnostic } from './DiagnosticViewer.tsx';
-import { KeyBrowser, type ScopedDocument } from './KeyBrowser.tsx';
+import { KeyBrowser } from './KeyBrowser.tsx';
 
 export interface BatchDetailProps {
   batch: Batch | null;
   loading: boolean;
   error: string | null;
   transportMode: StreamTransportMode;
-  keyFormat: KeyFormat;
-  onKeyFormatChange: (format: KeyFormat) => void;
   onRefresh: () => void;
 }
 
@@ -30,15 +28,7 @@ function collectBatchKeys(extracts: readonly PayloadExtract[]): string[] {
   return out;
 }
 
-export function BatchDetail({
-  batch,
-  loading,
-  error,
-  transportMode,
-  keyFormat,
-  onKeyFormatChange,
-  onRefresh,
-}: BatchDetailProps) {
+export function BatchDetail({ batch, loading, error, transportMode, onRefresh }: BatchDetailProps) {
   const [selectedPayloadState, setSelectedPayloadState] = useState<{
     batchId: string;
     payloadIndex: number | 'all';
@@ -79,21 +69,6 @@ export function BatchDetail({
 
   const scopedExtracts = activeExtract ? [activeExtract] : batch.extracts;
   const scopedKeys = activeExtract ? activeExtract.keys : collectBatchKeys(batch.extracts);
-  const scopedDocuments: ScopedDocument[] = scopedExtracts.flatMap((ex) =>
-    ex.documents.map((doc) => ({
-      payloadIndex: ex.payloadIndex,
-      filename: ex.filename,
-      document: doc,
-    })),
-  );
-  const totalDocumentsFound = scopedExtracts.reduce(
-    (sum, ex) => sum + Math.max(ex.stats.documentsFound, ex.documents.length),
-    0,
-  );
-  const suppressedDocuments = scopedExtracts.reduce(
-    (sum, ex) => sum + (ex.stats.suppressedDocuments ?? 0),
-    0,
-  );
   const scopedDiagnostics: ScopedDiagnostic[] = scopedExtracts.flatMap((ex) =>
     ex.diagnostics.map((d) => ({
       payloadIndex: ex.payloadIndex,
@@ -200,9 +175,7 @@ export function BatchDetail({
           <span className="font-semibold">Payloads in Batch</span>
           {activeExtract && (
             <span className="font-mono text-[var(--muted-foreground)] tabular-nums">
-              docs {String(activeExtract.stats.documentsFound)} · false starts{' '}
-              {String(activeExtract.stats.falseStartsSkipped)} · rewinds{' '}
-              {String(activeExtract.stats.rewindsPerformed)} ·{' '}
+              false starts {String(activeExtract.stats.falseStartsSkipped)} ·{' '}
               {formatBytes(activeExtract.stats.bytesProcessed)}
             </span>
           )}
@@ -256,13 +229,8 @@ export function BatchDetail({
         scopeLabel={
           activeExtract ? `payload-${String(activeExtract.payloadIndex)}` : 'all-payloads'
         }
-        keyFormat={keyFormat}
         keys={scopedKeys}
-        documents={scopedDocuments}
-        totalDocumentsFound={totalDocumentsFound}
-        suppressedDocuments={suppressedDocuments}
         extracts={scopedExtracts}
-        onKeyFormatChange={onKeyFormatChange}
       />
 
       <DiagnosticViewer diagnostics={scopedDiagnostics} />

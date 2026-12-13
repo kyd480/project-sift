@@ -36,7 +36,6 @@ describe('HeaderBar', () => {
           payloadsProcessed: 9,
           payloadsFailed: 0,
           bytesProcessed: 512,
-          documentsExtracted: 9,
           diagnosticsTotal: 1,
           diagnosticsByCode: { malformed_json: 1 },
           extractionLatencyMs: { count: 9, minMs: 0.2, maxMs: 1.4, avgMs: 0.8 },

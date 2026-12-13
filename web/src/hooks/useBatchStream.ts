@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { batchEventsUrl, formatApiErrorMessage, getBatch } from '../api/client.ts';
-import { isBatchEvent, type Batch, type BatchStatus, type KeyFormat } from '../api/types.ts';
+import { isBatchEvent, type Batch, type BatchStatus } from '../api/types.ts';
 
 export type StreamTransportMode = 'idle' | 'sse' | 'polling';
 
@@ -43,7 +43,6 @@ function parseEventPayload(rawData: string): unknown {
 
 export function useBatchStream(
   batchId: string | null,
-  keyFormat: KeyFormat,
   options?: UseBatchStreamOptions,
 ): UseBatchStreamResult {
   const [state, setState] = useState<InternalStreamState>(INITIAL_STATE);
@@ -62,7 +61,7 @@ export function useBatchStream(
     onTerminalRef.current = onTerminal;
   }, [onTerminal]);
 
-  const targetKey = batchId ? `${batchId}:${keyFormat}:${String(refreshNonce)}` : null;
+  const targetKey = batchId ? `${batchId}:${String(refreshNonce)}` : null;
 
   useEffect(() => {
     if (!batchId || !targetKey) {
@@ -108,7 +107,7 @@ export function useBatchStream(
 
     const fetchOnce = async (nextMode: StreamTransportMode) => {
       try {
-        const fetched = await getBatch(batchId, keyFormat, abortController.signal);
+        const fetched = await getBatch(batchId, abortController.signal);
         if (!active) {
           return;
         }
@@ -163,7 +162,7 @@ export function useBatchStream(
     } else if (typeof EventSource === 'undefined') {
       startPollingFallback();
     } else {
-      eventSource = new EventSource(batchEventsUrl(batchId, keyFormat));
+      eventSource = new EventSource(batchEventsUrl(batchId));
 
       eventSource.addEventListener('snapshot', (evt) => {
         if (!active) {
@@ -277,7 +276,7 @@ export function useBatchStream(
       abortController.abort();
       stopTimersAndStream();
     };
-  }, [batchId, keyFormat, targetKey]);
+  }, [batchId, targetKey]);
 
   const refresh = () => {
     setRefreshNonce((n) => n + 1);

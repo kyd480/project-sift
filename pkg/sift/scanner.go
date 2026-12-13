@@ -30,14 +30,13 @@ const (
 )
 
 type containerFrame struct {
-	kind           frameKind
-	prefix         string
-	currentKeyPath string
-	expect         parseState
+	kind       frameKind
+	currentKey string
+	expect     parseState
 }
 
-// Extractor scans binary byte streams for embedded RFC 8259 JSON objects/arrays
-// and extracts canonical key paths with bounded memory and linear-time guarantees.
+// Extractor scans binary byte streams for embedded RFC 8259 JSON objects
+// and extracts deduplicated flat keys with bounded memory and linear-time guarantees.
 type Extractor struct {
 	opts Options
 }
@@ -62,9 +61,13 @@ func (e *Extractor) ExtractBytes(ctx context.Context, data []byte) (*Result, err
 	return e.Extract(ctx, bytes.NewReader(data))
 }
 
-// Extract streams bytes from r, carving valid JSON documents and recording
-// extracted keys and structured diagnostics.
+// Extract streams bytes from r, carving valid JSON objects and recording
+// extracted flat keys and structured diagnostics.
 func (e *Extractor) Extract(ctx context.Context, r io.Reader) (*Result, error) {
+	return e.extract(ctx, r, nil)
+}
+
+func (e *Extractor) extract(ctx context.Context, r io.Reader, onCommit func(startOffset, endOffset int64)) (*Result, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -73,25 +76,21 @@ func (e *Extractor) Extract(ctx context.Context, r io.Reader) (*Result, error) {
 	}
 
 	opts := e.opts
-	win := newByteWindow(r, opts.ReadBufferSize, opts.MaxRewindBytes)
+	win := newByteWindow(r, opts.ReadBufferSize)
 
 	res := &Result{
 		Keys:        []string{},
-		FlatKeys:    []string{},
-		Documents:   []Document{},
 		Diagnostics: []Diagnostic{},
 	}
-	globalPaths := newKeySet()
-	globalFlat := newKeySet()
+	globalKeys := newKeySet()
 	scratch := &parserScratch{
 		docKeys: newKeySet(),
-		docFlat: newKeySet(),
 		stack:   make([]containerFrame, 0, 16),
 	}
 
 	var lastProgressBytes int64
 	var bytesSinceCtxCheck int64
-	docsFound := 0
+	foundValidObject := false
 
 	reportProgress := func(force bool) {
 		if opts.OnProgress == nil {
@@ -100,22 +99,19 @@ func (e *Extractor) Extract(ctx context.Context, r io.Reader) (*Result, error) {
 		read := win.TotalRead()
 		if force && read > lastProgressBytes {
 			lastProgressBytes = read
-			opts.OnProgress(read, docsFound)
+			opts.OnProgress(read)
 			return
 		}
 		if read-lastProgressBytes >= opts.ProgressInterval {
 			lastProgressBytes = read
-			opts.OnProgress(read, docsFound)
+			opts.OnProgress(read)
 		}
 	}
 
 	finalize := func() {
-		res.Keys = globalPaths.Items()
-		res.FlatKeys = globalFlat.Items()
+		res.Keys = globalKeys.Items()
 		res.Stats.BytesProcessed = win.TotalRead()
-		res.Stats.DocumentsFound = docsFound
 		res.Stats.DiagnosticsCount = len(res.Diagnostics)
-		res.Stats.RewindsPerformed = win.rewinds
 		reportProgress(true)
 	}
 
@@ -136,7 +132,7 @@ func (e *Extractor) Extract(ctx context.Context, r io.Reader) (*Result, error) {
 
 		reportProgress(false)
 
-		if b != '{' && b != '[' {
+		if b != '{' {
 			_, _ = win.ReadByte()
 			bytesSinceCtxCheck++
 			if bytesSinceCtxCheck >= int64(opts.ReadBufferSize) {
@@ -151,16 +147,9 @@ func (e *Extractor) Extract(ctx context.Context, r io.Reader) (*Result, error) {
 
 		bytesSinceCtxCheck = 0
 		startOffset := win.Offset()
-		_, _ = win.ReadByte() // consume '{' or '['
+		_, _ = win.ReadByte() // consume '{'
 
-		rootKind := frameObject
-		if b == '[' {
-			rootKind = frameArray
-			win.Mark()
-		}
-
-		outcome := e.parseCandidate(ctx, win, startOffset, rootKind, scratch, reportProgress)
-		win.ClearMark()
+		outcome := e.parseCandidate(ctx, win, startOffset, scratch, reportProgress)
 
 		if outcome.ctxErr != nil {
 			finalize()
@@ -170,33 +159,14 @@ func (e *Extractor) Extract(ctx context.Context, r io.Reader) (*Result, error) {
 			finalize()
 			return res, outcome.readErr
 		}
-		if outcome.rewound {
-			continue
-		}
 
 		if outcome.ok {
-			if !outcome.hasObject {
-				res.Stats.FalseStartsSkipped++
-				continue
-			}
 			for _, k := range outcome.keys.list {
-				globalPaths.Add(k)
+				globalKeys.Add(k)
 			}
-			for _, k := range outcome.flatKeys.list {
-				globalFlat.Add(k)
-			}
-			docIdx := docsFound
-			docsFound++
-			if len(res.Documents) < opts.MaxDocuments {
-				res.Documents = append(res.Documents, Document{
-					Index:       docIdx,
-					StartOffset: startOffset,
-					EndOffset:   outcome.endOffset,
-					Keys:        outcome.keys.Items(),
-					FlatKeys:    outcome.flatKeys.Items(),
-				})
-			} else {
-				res.Stats.SuppressedDocuments++
+			foundValidObject = true
+			if onCommit != nil {
+				onCommit(startOffset, outcome.endOffset)
 			}
 			continue
 		}
@@ -223,12 +193,12 @@ func (e *Extractor) Extract(ctx context.Context, r io.Reader) (*Result, error) {
 			CandidateStart: -1,
 			Message:        "payload is empty",
 		})
-	} else if docsFound == 0 && len(res.Diagnostics) == 0 {
+	} else if !foundValidObject && len(res.Diagnostics) == 0 {
 		res.Diagnostics = append(res.Diagnostics, Diagnostic{
 			Code:           DiagNoJSONFound,
 			Offset:         win.TotalRead(),
 			CandidateStart: -1,
-			Message:        "no valid JSON documents found in binary payload",
+			Message:        "no valid JSON objects found in binary payload",
 		})
 	}
 
@@ -238,7 +208,7 @@ func (e *Extractor) Extract(ctx context.Context, r io.Reader) (*Result, error) {
 
 func isGuardrailDiagnostic(code DiagnosticCode) bool {
 	switch code {
-	case DiagDepthLimitExceeded, DiagKeyTooLarge, DiagStringTooLarge, DiagKeyLimitExceeded, DiagRewindBudgetExhausted:
+	case DiagDepthLimitExceeded, DiagKeyTooLarge, DiagStringTooLarge, DiagKeyLimitExceeded:
 		return true
 	default:
 		return false
@@ -247,20 +217,16 @@ func isGuardrailDiagnostic(code DiagnosticCode) bool {
 
 type parserScratch struct {
 	docKeys *keySet
-	docFlat *keySet
 	stack   []containerFrame
 	strBuf  strings.Builder
 }
 
 type candidateOutcome struct {
 	ok                bool
-	hasObject         bool
 	plausibleJSON     bool
 	sawCandidateToken bool
-	rewound           bool
 	endOffset         int64
 	keys              *keySet
-	flatKeys          *keySet
 	diag              *Diagnostic
 	readErr           error
 	ctxErr            error
@@ -274,76 +240,59 @@ type parseFailure struct {
 	ctxErr  error
 }
 
-func (e *Extractor) parseCandidate(ctx context.Context, win *byteWindow, startOffset int64, rootKind frameKind, scratch *parserScratch, reportProgress func(force bool)) candidateOutcome {
+func (e *Extractor) parseCandidate(ctx context.Context, win *byteWindow, startOffset int64, scratch *parserScratch, reportProgress func(force bool)) candidateOutcome {
 	opts := e.opts
 
 	// Fast-path rejection for binary false-starts like '{BB' or brace storms '{{{{'
 	// before resetting scratch state or pushing frames.
-	if rootKind == frameObject {
-		if pf := skipWhitespace(win); pf != nil {
-			if pf.readErr != nil {
-				return candidateOutcome{readErr: pf.readErr}
-			}
-			return candidateOutcome{
-				diag: &Diagnostic{
-					Code:           pf.code,
-					Offset:         pf.offset,
-					CandidateStart: startOffset,
-					Message:        pf.msg,
-				},
-			}
+	if pf := skipWhitespace(win); pf != nil {
+		if pf.readErr != nil {
+			return candidateOutcome{readErr: pf.readErr}
 		}
-		first, err := win.PeekByte()
-		if err != nil {
-			pf := peekFailure(win, err, "unexpected end of stream inside JSON object")
-			if pf.readErr != nil {
-				return candidateOutcome{readErr: pf.readErr}
-			}
-			return candidateOutcome{
-				diag: &Diagnostic{
-					Code:           pf.code,
-					Offset:         pf.offset,
-					CandidateStart: startOffset,
-					Message:        pf.msg,
-				},
-			}
+		return candidateOutcome{
+			diag: &Diagnostic{
+				Code:           pf.code,
+				Offset:         pf.offset,
+				CandidateStart: startOffset,
+				Message:        pf.msg,
+			},
 		}
-		if first == '}' {
-			_, _ = win.ReadByte()
-			scratch.docKeys.Reset()
-			scratch.docFlat.Reset()
-			return candidateOutcome{
-				ok:        true,
-				hasObject: true,
-				endOffset: win.Offset(),
-				keys:      scratch.docKeys,
-				flatKeys:  scratch.docFlat,
-			}
+	}
+	first, err := win.PeekByte()
+	if err != nil {
+		pf := peekFailure(win, err, "unexpected end of stream inside JSON object")
+		if pf.readErr != nil {
+			return candidateOutcome{readErr: pf.readErr}
 		}
-		if first != '"' {
-			return candidateOutcome{}
+		return candidateOutcome{
+			diag: &Diagnostic{
+				Code:           pf.code,
+				Offset:         pf.offset,
+				CandidateStart: startOffset,
+				Message:        pf.msg,
+			},
 		}
+	}
+	if first == '}' {
+		_, _ = win.ReadByte()
+		scratch.docKeys.Reset()
+		return candidateOutcome{
+			ok:        true,
+			endOffset: win.Offset(),
+			keys:      scratch.docKeys,
+		}
+	}
+	if first != '"' {
+		return candidateOutcome{}
 	}
 
 	docKeys := scratch.docKeys
-	docFlat := scratch.docFlat
 	docKeys.Reset()
-	docFlat.Reset()
-
-	initExpect := stateObjKeyOrEnd
-	initPrefix := ""
-	hasObject := true
-	if rootKind == frameArray {
-		initExpect = stateArrValueOrEnd
-		initPrefix = "[]"
-		hasObject = false
-	}
 
 	stack := scratch.stack[:0]
 	stack = append(stack, containerFrame{
-		kind:   rootKind,
-		prefix: initPrefix,
-		expect: initExpect,
+		kind:   frameObject,
+		expect: stateObjKeyOrEnd,
 	})
 	defer func() {
 		scratch.stack = stack[:0]
@@ -351,7 +300,6 @@ func (e *Extractor) parseCandidate(ctx context.Context, win *byteWindow, startOf
 
 	plausibleJSON := false
 	sawCandidateToken := false
-	firstInnerObjectOffset := int64(-1)
 	var steps int
 
 	failWith := func(pf parseFailure) candidateOutcome {
@@ -360,23 +308,6 @@ func (e *Extractor) parseCandidate(ctx context.Context, win *byteWindow, startOf
 		}
 		if pf.readErr != nil {
 			return candidateOutcome{readErr: pf.readErr}
-		}
-		if rootKind == frameArray && firstInnerObjectOffset > startOffset {
-			if win.RewindTo(firstInnerObjectOffset) {
-				return candidateOutcome{rewound: true}
-			}
-			if plausibleJSON {
-				return candidateOutcome{
-					plausibleJSON:     true,
-					sawCandidateToken: sawCandidateToken,
-					diag: &Diagnostic{
-						Code:           DiagRewindBudgetExhausted,
-						Offset:         pf.offset,
-						CandidateStart: startOffset,
-						Message:        fmt.Sprintf("failed to rewind to inner object at offset %d after array failure (%s)", firstInnerObjectOffset, pf.msg),
-					},
-				}
-			}
 		}
 		if !plausibleJSON && !(sawCandidateToken && pf.code == DiagTruncatedJSON) && !isGuardrailDiagnostic(pf.code) {
 			return candidateOutcome{}
@@ -434,10 +365,8 @@ func (e *Extractor) parseCandidate(ctx context.Context, win *byteWindow, startOf
 				if finishContainer() {
 					return candidateOutcome{
 						ok:        true,
-						hasObject: hasObject,
 						endOffset: win.Offset(),
 						keys:      docKeys,
-						flatKeys:  docFlat,
 					}
 				}
 				continue
@@ -473,8 +402,7 @@ func (e *Extractor) parseCandidate(ctx context.Context, win *byteWindow, startOf
 			_, _ = win.ReadByte() // consume ':'
 
 			plausibleJSON = true
-			keyPath := joinPath(top.prefix, key)
-			if _, exists := docKeys.seen[keyPath]; !exists {
+			if _, exists := docKeys.seen[key]; !exists {
 				if docKeys.Len() >= opts.MaxKeysPerDoc {
 					return failWith(parseFailure{
 						code:   DiagKeyLimitExceeded,
@@ -482,11 +410,10 @@ func (e *Extractor) parseCandidate(ctx context.Context, win *byteWindow, startOf
 						msg:    fmt.Sprintf("document exceeded max key limit (%d)", opts.MaxKeysPerDoc),
 					})
 				}
-				docKeys.Add(keyPath)
+				docKeys.Add(key)
 			}
-			docFlat.Add(key)
 
-			top.currentKeyPath = keyPath
+			top.currentKey = key
 			top.expect = stateObjValue
 
 		case stateObjValue, stateArrValueOrEnd, stateArrValueAfterComma:
@@ -502,19 +429,14 @@ func (e *Extractor) parseCandidate(ctx context.Context, win *byteWindow, startOf
 				if finishContainer() {
 					return candidateOutcome{
 						ok:        true,
-						hasObject: hasObject,
 						endOffset: win.Offset(),
 						keys:      docKeys,
-						flatKeys:  docFlat,
 					}
 				}
 				continue
 			}
 
-			valPath := top.prefix
-			if top.kind == frameObject {
-				valPath = top.currentKeyPath
-			}
+			valKey := top.currentKey
 
 			switch b {
 			case '{':
@@ -525,17 +447,12 @@ func (e *Extractor) parseCandidate(ctx context.Context, win *byteWindow, startOf
 						msg:    fmt.Sprintf("JSON nesting depth exceeded max limit (%d)", opts.MaxDepth),
 					})
 				}
-				if rootKind == frameArray && firstInnerObjectOffset < 0 {
-					firstInnerObjectOffset = win.Offset()
-				}
-				hasObject = true
 				_, _ = win.ReadByte()
 				if opts.OnValue != nil {
-					opts.OnValue(valPath, ValueObject)
+					opts.OnValue(valKey, ValueObject)
 				}
 				stack = append(stack, containerFrame{
 					kind:   frameObject,
-					prefix: valPath,
 					expect: stateObjKeyOrEnd,
 				})
 
@@ -549,12 +466,12 @@ func (e *Extractor) parseCandidate(ctx context.Context, win *byteWindow, startOf
 				}
 				_, _ = win.ReadByte()
 				if opts.OnValue != nil {
-					opts.OnValue(valPath, ValueArray)
+					opts.OnValue(valKey, ValueArray)
 				}
 				stack = append(stack, containerFrame{
-					kind:   frameArray,
-					prefix: valPath + "[]",
-					expect: stateArrValueOrEnd,
+					kind:       frameArray,
+					currentKey: valKey,
+					expect:     stateArrValueOrEnd,
 				})
 
 			case '"':
@@ -563,7 +480,7 @@ func (e *Extractor) parseCandidate(ctx context.Context, win *byteWindow, startOf
 					return failWith(*pf)
 				}
 				if opts.OnValue != nil {
-					opts.OnValue(valPath, ValueString)
+					opts.OnValue(valKey, ValueString)
 				}
 				if top.kind == frameObject {
 					top.expect = stateObjCommaOrEnd
@@ -576,7 +493,7 @@ func (e *Extractor) parseCandidate(ctx context.Context, win *byteWindow, startOf
 					return failWith(*pf)
 				}
 				if opts.OnValue != nil {
-					opts.OnValue(valPath, ValueBool)
+					opts.OnValue(valKey, ValueBool)
 				}
 				if top.kind == frameObject {
 					top.expect = stateObjCommaOrEnd
@@ -589,7 +506,7 @@ func (e *Extractor) parseCandidate(ctx context.Context, win *byteWindow, startOf
 					return failWith(*pf)
 				}
 				if opts.OnValue != nil {
-					opts.OnValue(valPath, ValueBool)
+					opts.OnValue(valKey, ValueBool)
 				}
 				if top.kind == frameObject {
 					top.expect = stateObjCommaOrEnd
@@ -602,7 +519,7 @@ func (e *Extractor) parseCandidate(ctx context.Context, win *byteWindow, startOf
 					return failWith(*pf)
 				}
 				if opts.OnValue != nil {
-					opts.OnValue(valPath, ValueNull)
+					opts.OnValue(valKey, ValueNull)
 				}
 				if top.kind == frameObject {
 					top.expect = stateObjCommaOrEnd
@@ -616,7 +533,7 @@ func (e *Extractor) parseCandidate(ctx context.Context, win *byteWindow, startOf
 						return failWith(*pf)
 					}
 					if opts.OnValue != nil {
-						opts.OnValue(valPath, ValueNumber)
+						opts.OnValue(valKey, ValueNumber)
 					}
 					if top.kind == frameObject {
 						top.expect = stateObjCommaOrEnd
@@ -650,10 +567,8 @@ func (e *Extractor) parseCandidate(ctx context.Context, win *byteWindow, startOf
 				if finishContainer() {
 					return candidateOutcome{
 						ok:        true,
-						hasObject: hasObject,
 						endOffset: win.Offset(),
 						keys:      docKeys,
-						flatKeys:  docFlat,
 					}
 				}
 				continue
@@ -682,10 +597,8 @@ func (e *Extractor) parseCandidate(ctx context.Context, win *byteWindow, startOf
 				if finishContainer() {
 					return candidateOutcome{
 						ok:        true,
-						hasObject: hasObject,
 						endOffset: win.Offset(),
 						keys:      docKeys,
-						flatKeys:  docFlat,
 					}
 				}
 				continue
@@ -700,10 +613,8 @@ func (e *Extractor) parseCandidate(ctx context.Context, win *byteWindow, startOf
 
 	return candidateOutcome{
 		ok:        true,
-		hasObject: hasObject,
 		endOffset: win.Offset(),
 		keys:      docKeys,
-		flatKeys:  docFlat,
 	}
 }
 

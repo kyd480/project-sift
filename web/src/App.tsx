@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import type { KeyFormat, UploadBatchResponse } from './api/types.ts';
+import type { UploadBatchResponse } from './api/types.ts';
 import { BatchDetail } from './components/BatchDetail.tsx';
 import { BatchList } from './components/BatchList.tsx';
 import { ErrorBoundary } from './components/ErrorBoundary.tsx';
@@ -13,11 +13,10 @@ export function App() {
   const { theme, toggleTheme } = useTheme();
   const dashboard = useDashboardData();
   const [selectedBatchId, setSelectedBatchId] = useState<string | null>(null);
-  const [keyFormat, setKeyFormat] = useState<KeyFormat>('paths');
 
   const activeBatchId = selectedBatchId ?? dashboard.batches[0]?.batchId ?? null;
   const activeBatchStatus = dashboard.batches.find((b) => b.batchId === activeBatchId)?.status;
-  const stream = useBatchStream(activeBatchId, keyFormat, {
+  const stream = useBatchStream(activeBatchId, {
     knownStatus: activeBatchStatus,
     onTerminal: () => {
       dashboard.refreshAll();
@@ -84,8 +83,6 @@ export function App() {
                 loading={stream.loading}
                 error={stream.error}
                 transportMode={stream.mode}
-                keyFormat={keyFormat}
-                onKeyFormatChange={setKeyFormat}
                 onRefresh={stream.refresh}
               />
             </main>

@@ -2,8 +2,6 @@ export type BatchStatus = 'busy' | 'completed' | 'failed';
 
 export type PayloadStatus = 'queued' | 'processing' | 'completed' | 'failed';
 
-export type KeyFormat = 'paths' | 'flat';
-
 export interface UploadBatchResponse {
   batchId: string;
   status: BatchStatus;
@@ -38,13 +36,6 @@ export interface ListBatchesResponse {
   offset: number;
 }
 
-export interface DocumentExtract {
-  index: number;
-  startOffset: number;
-  endOffset: number;
-  keys: string[];
-}
-
 export interface HexContext {
   startOffset: number;
   focusOffset: number;
@@ -62,12 +53,9 @@ export interface PayloadDiagnostic {
 
 export interface ExtractionStats {
   bytesProcessed: number;
-  documentsFound: number;
   falseStartsSkipped: number;
   diagnosticsCount: number;
   suppressedDiagnostics: number;
-  suppressedDocuments?: number;
-  rewindsPerformed: number;
 }
 
 export interface PayloadExtract {
@@ -77,7 +65,6 @@ export interface PayloadExtract {
   sizeBytes: number;
   bytesProcessed: number;
   keys: string[];
-  documents: DocumentExtract[];
   diagnostics: PayloadDiagnostic[];
   stats: ExtractionStats;
   errorMessage?: string;
@@ -124,7 +111,6 @@ export interface MetricsSnapshot {
   payloadsProcessed: number;
   payloadsFailed: number;
   bytesProcessed: number;
-  documentsExtracted: number;
   diagnosticsTotal: number;
   diagnosticsByCode: Record<string, number>;
   extractionLatencyMs: LatencySummary;

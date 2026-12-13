@@ -23,7 +23,6 @@ function makeMetrics(activeWorkers: number, queueDepth: number): MetricsSnapshot
     payloadsProcessed: activeWorkers === 0 ? 1 : 0,
     payloadsFailed: 0,
     bytesProcessed: 100,
-    documentsExtracted: 1,
     diagnosticsTotal: 0,
     diagnosticsByCode: {},
     extractionLatencyMs: { count: 1, minMs: 1, maxMs: 1, avgMs: 1 },

@@ -77,19 +77,9 @@ func TestSQLiteStoreLifecycleAndPersistence(t *testing.T) {
 		PayloadIndex:   0,
 		Status:         PayloadStatusCompleted,
 		BytesProcessed: 50,
-		Keys:           []string{"warehouse", "warehouse.zone"},
-		FlatKeys:       []string{"warehouse", "zone"},
-		Documents: []sift.Document{
-			{
-				Index:       0,
-				StartOffset: 10,
-				EndOffset:   40,
-				Keys:        []string{"warehouse", "warehouse.zone"},
-				FlatKeys:    []string{"warehouse", "zone"},
-			},
-		},
-		Diagnostics: []PayloadDiagnostic{},
-		Stats:       sift.Stats{BytesProcessed: 50, DocumentsFound: 1},
+		Keys:           []string{"warehouse", "zone"},
+		Diagnostics:    []PayloadDiagnostic{},
+		Stats:          sift.Stats{BytesProcessed: 50},
 	}); err != nil {
 		t.Fatalf("CompletePayload 0: %v", err)
 	}
@@ -99,8 +89,6 @@ func TestSQLiteStoreLifecycleAndPersistence(t *testing.T) {
 		Status:         PayloadStatusCompleted,
 		BytesProcessed: 100,
 		Keys:           []string{},
-		FlatKeys:       []string{},
-		Documents:      []sift.Document{},
 		Diagnostics: []PayloadDiagnostic{
 			{
 				Code:           sift.DiagMalformedJSON,
@@ -152,13 +140,11 @@ func TestSQLiteStoreLifecycleAndPersistence(t *testing.T) {
 		t.Errorf("expected persisted HexContext, got %+v", reloaded.Extracts[1].Diagnostics[0].Context)
 	}
 
-	flatView := reloaded.WithKeyFormat(sift.KeyFormatFlat)
-	if !slices.Equal(flatView.Extracts[0].Keys, []string{"warehouse", "zone"}) {
-		t.Errorf("flatView keys = %v, want [warehouse zone]", flatView.Extracts[0].Keys)
+	if !slices.Equal(reloaded.Extracts[0].Keys, []string{"warehouse", "zone"}) {
+		t.Errorf("reloaded keys = %v, want [warehouse zone]", reloaded.Extracts[0].Keys)
 	}
-	// Ensure original Batch was not mutated.
-	if !slices.Equal(reloaded.Extracts[0].Keys, []string{"warehouse", "warehouse.zone"}) {
-		t.Errorf("original keys mutated: %v", reloaded.Extracts[0].Keys)
+	if reloaded.Extracts[0].Diagnostics == nil {
+		t.Errorf("expected non-nil Diagnostics slice")
 	}
 
 	// Second batch for pagination & filtering.
@@ -172,12 +158,26 @@ func TestSQLiteStoreLifecycleAndPersistence(t *testing.T) {
 		t.Fatalf("CreateBatch 2: %v", err)
 	}
 
-	all, total, err := st2.ListBatches(ctx, ListBatchesFilter{Limit: 1, Offset: 0})
+	all, total, err := st2.ListBatches(ctx, ListBatchesFilter{Limit: 10, Offset: 0})
 	if err != nil {
 		t.Fatalf("ListBatches: %v", err)
 	}
-	if total != 2 || len(all) != 1 || all[0].BatchID != "b_test02" {
+	if total != 2 || len(all) != 2 || all[0].BatchID != "b_test02" || all[1].BatchID != "b_test01" {
 		t.Fatalf("ListBatches page 0: total=%d len=%d items=%+v", total, len(all), all)
+	}
+	if all[0].Progress != (BatchProgress{}) || all[0].DiagnosticsCount != 0 || all[0].PayloadsWithDiagnostics != 0 {
+		t.Fatalf("expected zero aggregates for empty batch b_test02, got progress=%+v diags=%d payloadDiags=%d", all[0].Progress, all[0].DiagnosticsCount, all[0].PayloadsWithDiagnostics)
+	}
+	if all[1].Progress != (BatchProgress{TotalPayloads: 2, ProcessedPayloads: 2, TotalBytes: 150, BytesProcessed: 150}) {
+		t.Fatalf("unexpected aggregated progress on ListBatches for b_test01: %+v", all[1].Progress)
+	}
+	if all[1].DiagnosticsCount != 1 || all[1].PayloadsWithDiagnostics != 1 {
+		t.Fatalf("unexpected aggregated diagnostics on ListBatches for b_test01: diags=%d payloadDiags=%d", all[1].DiagnosticsCount, all[1].PayloadsWithDiagnostics)
+	}
+
+	paged, totalPaged, err := st2.ListBatches(ctx, ListBatchesFilter{Limit: 1, Offset: 0})
+	if err != nil || totalPaged != 2 || len(paged) != 1 || paged[0].BatchID != "b_test02" {
+		t.Fatalf("ListBatches limit=1: total=%d len=%d err=%v", totalPaged, len(paged), err)
 	}
 
 	failedOnly, totalFailed, err := st2.ListBatches(ctx, ListBatchesFilter{Status: BatchStatusFailed})
