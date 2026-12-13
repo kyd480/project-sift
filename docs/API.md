@@ -77,13 +77,31 @@ curl -X POST http://localhost:8080/v1/batches \
 
 ### C. Length-Prefixed Binary Stream (`application/vnd.ripsim.framed`)
 
-Each payload is prefixed by a **4-byte big-endian unsigned integer (`uint32`)** byte length, repeated back-to-back:
+Because arbitrary binary payloads can contain any byte value (`0x00`–`0xFF`, including `\n` or `\x00`), delimiter-based splitting is ambiguous. Instead, `application/vnd.ripsim.framed` prefixes each payload with an unsigned **4-byte big-endian (`uint32`, network byte order)** byte length, repeated back-to-back:
 
 ```text
 [4-byte uint32 len_0][payload_0 bytes][4-byte uint32 len_1][payload_1 bytes]...
 ```
 
-Go helpers for encoding framed streams are provided in `ingest.WriteFramedPayloads`.
+**Concrete byte layout ([samples/payload-abc-framed.bin](../samples/payload-abc-framed.bin), `169 B`)**:
+
+```text
+Frame #0 (Payload A, 39 B = 0x27):  00 00 00 27  DE AD BE EF ... C8 33   (43 B)
+Frame #1 (Payload B, 65 B = 0x41):  00 00 00 41  CA FE BA BE ... 7A 7A   (69 B)
+Frame #2 (Payload C, 53 B = 0x35):  00 00 00 35  17 03 03 00 ... D2 00   (57 B)
+```
+
+```bash
+curl -X POST http://localhost:8080/v1/batches \
+  -H "Content-Type: application/vnd.ripsim.framed" \
+  --data-binary @samples/payload-abc-framed.bin
+```
+
+**Streaming validation rules** ([ingest.go](../internal/ingest/ingest.go#L144-L185)):
+* A clean `EOF` on a 4-byte frame boundary ends the batch (at least 1 payload is required; `0` payloads returns `400 invalid_batch`).
+* Truncated 1–3 byte headers or shortened frame bodies return `400 invalid_batch` and delete any temporary spool files.
+* A frame length exceeding `-max-payload-bytes` fails immediately with `413 payload_too_large` before writing to disk; exceeding `-max-batch-payloads` also returns `413 payload_too_large`.
+* Go helpers for encoding framed streams are provided in `ingest.WriteFramedPayloads`.
 
 ### `202 Accepted` Response
 

@@ -11,6 +11,15 @@ All outputs below were verified against `sift.Extract` using `DefaultOptions()`.
 | [payload-a.bin](payload-a.bin) | 39 B | Binary framing wrapping `{"orderId":"A1B2-9F"}` | `orderId` | 0 diags |
 | [payload-b.bin](payload-b.bin) | 65 B | Binary framing wrapping nested object `{"sku":"X-100","qty":5,"warehouse":{"zone":"C4"}}` | `sku`, `qty`, `warehouse`, `zone` | 0 diags |
 | [payload-c.bin](payload-c.bin) | 53 B | `{BB` binary false-start + `{"note":"use { with care","status":"ok"}` | `note`, `status` | 0 diags, `FalseStartsSkipped: 1` |
+| [payload-abc-framed.bin](payload-abc-framed.bin) | 169 B | `application/vnd.ripsim.framed` stream (`[4B uint32 len][bytes]`) packing Payload A, B, and C | `#0`: `orderId`<br>`#1`: `sku`, `qty`, `warehouse`, `zone`<br>`#2`: `note`, `status` | 3 payloads (`0` diags) |
+
+Test `payload-abc-framed.bin` against `siftd`:
+
+```bash
+curl -X POST http://localhost:8080/v1/batches \
+  -H "Content-Type: application/vnd.ripsim.framed" \
+  --data-binary @samples/payload-abc-framed.bin
+```
 
 ## 2. Design Decision Edge-Case Payloads ([ARCHITECTURE.md Section 5](../docs/ARCHITECTURE.md#5-design-decisions--edge-case-behavior-matrix))
 
