@@ -42,7 +42,7 @@ Follow [Effective Go](https://go.dev/doc/effective_go) and [Go Code Review Comme
 * **Bounded Memory & CPU**:
   * Never call `io.ReadAll` on partner payloads. Always stream incrementally with bounded buffers.
   * Avoid recursion on untrusted input depth; use explicit iterative stacks bounded by `Options.MaxDepth`.
-  * Enforce all configured limits (`MaxDepth`, `MaxKeyBytes`, `MaxStringBytes`, `MaxNumberBytes`, `MaxKeysPerDoc`, `MaxDiagnostics`, `MaxRewindBytes`).
+  * Enforce all configured limits (`MaxDepth`, `MaxKeyBytes`, `MaxStringBytes`, `MaxNumberBytes`, `MaxKeysPerDoc`, `MaxDiagnostics`, `MaxDocuments`, `MaxRewindBytes`).
   * Avoid per-byte or per-false-start heap allocations on hot paths (preserve zero-alloc false-start rejection).
 * **Bounded Concurrency (Phase 2+)**: Use bounded worker pools, explicit timeouts on HTTP servers/clients (`ReadHeaderTimeout`, `IdleTimeout`), and cancel/drain goroutines cleanly on shutdown.
 
@@ -70,7 +70,7 @@ Do not break these invariants in `pkg/sift`:
   * **UI & Language**: React `19.3.x` (`react`, `react-dom`) + TypeScript `6.0.x`
   * **Build & Styling**: Vite `8.4.x` (`@vitejs/plugin-react`) + Tailwind CSS `4.x` (`@tailwindcss/vite`)
   * **Testing**: Vitest `5.1.x` + `@testing-library/react` `16.3.x` + `@testing-library/user-event` + `@testing-library/jest-dom`
-  * **Linting & Formatting**: ESLint `10.x` (flat config `eslint.config.js`) + `typescript-eslint` `8.74.x` + `eslint-plugin-react-hooks` `7.1.x` + `eslint-plugin-react-refresh` + `eslint-plugin-jsx-a11y` + Prettier `3.10.x` + `eslint-config-prettier`
+  * **Linting & Formatting**: ESLint `9.39.x` (flat config `eslint.config.js`, pinned at `9.39` for `eslint-plugin-jsx-a11y` peer compatibility) + `typescript-eslint` `8.74.x` + `eslint-plugin-react-hooks` `7.1.x` + `eslint-plugin-react-refresh` + `eslint-plugin-jsx-a11y` + Prettier `3.10.x` + `eslint-config-prettier`
 * **Required Checks Before Finishing Any Frontend Change**:
   1. `npm run format:check` (`prettier --check .`)
   2. `npm run lint` (`eslint . --max-warnings=0`)
@@ -107,9 +107,9 @@ Do not break these invariants in `pkg/sift`:
   * Surface explicit loading, empty, and error states (with an error boundary around major views).
   * Follow `jsx-a11y` rules strictly: semantic HTML (`<button>`, `<table>`, `<label>`), keyboard-accessible drag-and-drop and tree/list controls, and `aria-live="polite"` status announcements while a batch is `busy`.
 
-## 9. ESLint 10 Flat Config & Prettier Standards
+## 9. ESLint Flat Config & Prettier Standards
 
-* Configure ESLint `10` using a flat `eslint.config.js` with:
+* Configure ESLint `9.39` using a flat `eslint.config.js` with:
   * `@eslint/js` `configs.recommended`
   * `typescript-eslint` `configs.strictTypeChecked` and `configs.stylisticTypeChecked` (with `projectService: true`)
   * `eslint-plugin-react-hooks` `configs.flat.recommended` (enforces both hook rules and React Compiler checks)
@@ -123,7 +123,7 @@ Do not break these invariants in `pkg/sift`:
 * Use Vitest `5.1` + `@testing-library/react` `16.3` + `@testing-library/user-event` + `@testing-library/jest-dom`.
 * Query elements by accessible roles, labels, and visible text (`getByRole`, `getByLabelText`, `findByText`) rather than CSS classes or internal DOM structure.
 * Maintain test coverage for:
-  * Multi-file drag-and-drop uploads and 1-click Sample A/B/C test presets
+  * Multi-file staged uploads (drag-and-drop / file picker) and Raw Hex input parsing + staging
   * Live `busy` progress updates via SSE and HTTP polling fallback
   * Toggling between canonical dot-bracket paths (`paths`) and flat leaf keys (`flat`)
   * Search/filtering, diagnostic byte-offset display, export actions, and network/API error recovery

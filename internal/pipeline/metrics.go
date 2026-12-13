@@ -103,7 +103,8 @@ func (m *Metrics) RecordPayloadCompleted(ex store.PayloadExtract, dur time.Durat
 		m.payloadsProcessed++
 	}
 	m.bytesProcessed += ex.BytesProcessed
-	m.docsExtracted += int64(len(ex.Documents))
+	docCount := max(ex.Stats.DocumentsFound, len(ex.Documents))
+	m.docsExtracted += int64(docCount)
 	m.diagnosticsTotal += int64(len(ex.Diagnostics))
 	for _, d := range ex.Diagnostics {
 		m.diagnosticsByCode[string(d.Code)]++

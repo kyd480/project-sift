@@ -1,0 +1,9 @@
+.git
+data/
+web/node_modules/
+web/dist/
+web/coverage/
+docs/
+coverage.out
+.DS_Store
+siftd

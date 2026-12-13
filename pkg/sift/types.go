@@ -53,6 +53,7 @@ type Stats struct {
 	FalseStartsSkipped    int   `json:"falseStartsSkipped"`
 	DiagnosticsCount      int   `json:"diagnosticsCount"`
 	SuppressedDiagnostics int   `json:"suppressedDiagnostics"`
+	SuppressedDocuments   int   `json:"suppressedDocuments"`
 	RewindsPerformed      int64 `json:"rewindsPerformed"`
 }
 
@@ -109,6 +110,7 @@ type Options struct {
 	MaxStringBytes   int64
 	MaxNumberBytes   int64
 	MaxDiagnostics   int
+	MaxDocuments     int
 	MaxKeysPerDoc    int
 	ReadBufferSize   int
 	MaxRewindBytes   int
@@ -125,6 +127,7 @@ func DefaultOptions() Options {
 		MaxStringBytes:   64 * 1024 * 1024,
 		MaxNumberBytes:   1024,
 		MaxDiagnostics:   100,
+		MaxDocuments:     100,
 		MaxKeysPerDoc:    100_000,
 		ReadBufferSize:   64 * 1024,
 		MaxRewindBytes:   64 * 1024,
@@ -148,6 +151,9 @@ func normalizeOptions(opts Options) Options {
 	}
 	if opts.MaxDiagnostics <= 0 {
 		opts.MaxDiagnostics = def.MaxDiagnostics
+	}
+	if opts.MaxDocuments <= 0 {
+		opts.MaxDocuments = def.MaxDocuments
 	}
 	if opts.MaxKeysPerDoc <= 0 {
 		opts.MaxKeysPerDoc = def.MaxKeysPerDoc

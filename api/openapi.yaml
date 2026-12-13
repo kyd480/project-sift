@@ -59,6 +59,16 @@ paths:
           $ref: "#/components/responses/ErrorResponse"
         "415":
           $ref: "#/components/responses/ErrorResponse"
+        "429":
+          description: Per-IP upload rate limit exceeded; retry after Retry-After seconds
+          headers:
+            Retry-After:
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorEnvelope"
         "503":
           description: Worker queue full; retry after Retry-After seconds
           headers:
@@ -431,6 +441,7 @@ components:
         - falseStartsSkipped
         - diagnosticsCount
         - suppressedDiagnostics
+        - suppressedDocuments
         - rewindsPerformed
       properties:
         bytesProcessed:
@@ -443,6 +454,8 @@ components:
         diagnosticsCount:
           type: integer
         suppressedDiagnostics:
+          type: integer
+        suppressedDocuments:
           type: integer
         rewindsPerformed:
           type: integer

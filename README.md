@@ -12,13 +12,13 @@ See [ARCHITECTURE.md](ARCHITECTURE.md) for a high-level walkthrough, data flow d
 | :--- | :--- | :--- |
 | **Phase 1** | `pkg/sift` — Zero-dependency streaming binary JSON carver & key extractor | Complete |
 | **Phase 2** | `cmd/siftd` — Go `1.27.4` HTTP API, `modernc.org/sqlite` (`v1.64.x`) WAL store, worker pool, SSE, OpenAPI 3.1 | Complete |
-| **Phase 3** | `web/` — React `19.3` + TypeScript `6.0` + Vite `8.4` + Tailwind CSS `4` operator dashboard | Planned |
+| **Phase 3** | `web/` — React `19.3` + TypeScript `6.0` + Vite `8.4` + Tailwind CSS `4` operator dashboard + single-container `Dockerfile` | Complete |
 | **Phase 4** | End-to-end integration tests, performance report, final docs | Planned |
 
 ## Requirements
 
 * **Go**: `1.27.4+` (`pkg/sift` uses the Go standard library only — zero external dependencies; `cmd/siftd` uses pure-Go `modernc.org/sqlite` `v1.64.x`)
-* **Node.js**: `26 LTS+` (for the Phase 3 React `19.3` / TypeScript `6.0` / Vite `8.4` / Tailwind CSS `4` dashboard, tested with Vitest `5.1` + React Testing Library `16.3` and linted with ESLint `10` + Prettier `3.10`)
+* **Node.js**: `26 LTS+` (for the Phase 3 React `19.3` / TypeScript `6.0` / Vite `8.4` / Tailwind CSS `4` dashboard, tested with Vitest `5.1` + React Testing Library `16.3` and linted with ESLint `9.39` + Prettier `3.10`)
 
 ## Key Extraction Semantics
 
@@ -83,7 +83,46 @@ go run ./cmd/siftd
 
 The server listens on `:8080` by default (storing SQLite state in `data/sift.db` and temporary upload spools in `data/spool`), serves interactive **Swagger UI** at `http://localhost:8080/docs` (`/swagger` redirects to `/docs`), serves the OpenAPI 3.1 spec at `GET /openapi.yaml`, health probes at `GET /healthz`, and JSON metrics at `GET /metrics`. See [API.md](API.md) for full `curl` examples, SSE streaming, flags, and environment variables.
 
-## Development & Verification
+## Running & Verifying the Frontend Dashboard (`web/`)
+
+With the Go API running on `:8080` in one terminal, start the Vite dev server (proxies `/v1`, `/healthz`, `/metrics`, `/docs`, and `/openapi.yaml` to `:8080`):
+
+```bash
+cd web
+npm install                 # Install dependencies under Node 26 LTS
+npm run dev                 # Start local React workbench at http://localhost:5173
+```
+
+Frontend verification checks (run inside `web/` under Node `26 LTS`):
+
+```bash
+npm run format:check        # Verify Prettier 3.10 code style across web/
+npm run lint                # Run ESLint flat config with --max-warnings=0 (React Compiler + jsx-a11y)
+npm run typecheck           # Run TypeScript 6.0 strict compiler checks (tsc --noEmit)
+npm test                    # Run Vitest 5.1 + React Testing Library unit/component suites
+npm run build               # Build production static bundle into web/dist/
+```
+
+## Single-Container Docker / Render Free-Tier Deployment
+
+The root [Dockerfile](Dockerfile) builds `web/dist` with `node:26.15.0-alpine3.25`, compiles a static `siftd` binary with `golang:1.27.5-alpine3.25`, and runs on `gcr.io/distroless/static-debian13:nonroot` (UID `65532`, zero shell/package-manager OS attack surface) serving both the React UI (`/`) and HTTP API (`/v1/*`) on a single port (automatically honoring Render's `PORT` env var):
+
+```bash
+docker build -t project-sift .
+docker run --rm -p 8080:8080 \
+  -e SIFT_MAX_PAYLOAD_BYTES=10485760 \
+  -e SIFT_MAX_BATCH_PAYLOADS=25 \
+  -e SIFT_WORKERS=2 \
+  -e SIFT_QUEUE_SIZE=16 \
+  -e SIFT_RATE_LIMIT_RPM=30 \
+  project-sift
+```
+
+For **$0 free-tier hosting on Render** (512 MB RAM, ephemeral filesystem, sleeps after 15m idle):
+* Use the Docker runtime pointing at `/Dockerfile` (health check path: `/healthz`).
+* Set recommended resource bounds: `SIFT_MAX_PAYLOAD_BYTES=10485760`, `SIFT_MAX_BATCH_PAYLOADS=25`, `SIFT_WORKERS=2`, `SIFT_QUEUE_SIZE=16`, `SIFT_RATE_LIMIT_RPM=30`.
+
+## Development & Verification (Go Backend)
 
 Run all standard checks under Go `1.27.4`:
 

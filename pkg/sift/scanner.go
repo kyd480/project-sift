@@ -91,6 +91,7 @@ func (e *Extractor) Extract(ctx context.Context, r io.Reader) (*Result, error) {
 
 	var lastProgressBytes int64
 	var bytesSinceCtxCheck int64
+	docsFound := 0
 
 	reportProgress := func(force bool) {
 		if opts.OnProgress == nil {
@@ -99,12 +100,12 @@ func (e *Extractor) Extract(ctx context.Context, r io.Reader) (*Result, error) {
 		read := win.TotalRead()
 		if force && read > lastProgressBytes {
 			lastProgressBytes = read
-			opts.OnProgress(read, len(res.Documents))
+			opts.OnProgress(read, docsFound)
 			return
 		}
 		if read-lastProgressBytes >= opts.ProgressInterval {
 			lastProgressBytes = read
-			opts.OnProgress(read, len(res.Documents))
+			opts.OnProgress(read, docsFound)
 		}
 	}
 
@@ -112,7 +113,7 @@ func (e *Extractor) Extract(ctx context.Context, r io.Reader) (*Result, error) {
 		res.Keys = globalPaths.Items()
 		res.FlatKeys = globalFlat.Items()
 		res.Stats.BytesProcessed = win.TotalRead()
-		res.Stats.DocumentsFound = len(res.Documents)
+		res.Stats.DocumentsFound = docsFound
 		res.Stats.DiagnosticsCount = len(res.Diagnostics)
 		res.Stats.RewindsPerformed = win.rewinds
 		reportProgress(true)
@@ -178,21 +179,25 @@ func (e *Extractor) Extract(ctx context.Context, r io.Reader) (*Result, error) {
 				res.Stats.FalseStartsSkipped++
 				continue
 			}
-			docKeys := outcome.keys.Items()
-			docFlat := outcome.flatKeys.Items()
-			for _, k := range docKeys {
+			for _, k := range outcome.keys.list {
 				globalPaths.Add(k)
 			}
-			for _, k := range docFlat {
+			for _, k := range outcome.flatKeys.list {
 				globalFlat.Add(k)
 			}
-			res.Documents = append(res.Documents, Document{
-				Index:       len(res.Documents),
-				StartOffset: startOffset,
-				EndOffset:   outcome.endOffset,
-				Keys:        docKeys,
-				FlatKeys:    docFlat,
-			})
+			docIdx := docsFound
+			docsFound++
+			if len(res.Documents) < opts.MaxDocuments {
+				res.Documents = append(res.Documents, Document{
+					Index:       docIdx,
+					StartOffset: startOffset,
+					EndOffset:   outcome.endOffset,
+					Keys:        outcome.keys.Items(),
+					FlatKeys:    outcome.flatKeys.Items(),
+				})
+			} else {
+				res.Stats.SuppressedDocuments++
+			}
 			continue
 		}
 
@@ -218,7 +223,7 @@ func (e *Extractor) Extract(ctx context.Context, r io.Reader) (*Result, error) {
 			CandidateStart: -1,
 			Message:        "payload is empty",
 		})
-	} else if len(res.Documents) == 0 && len(res.Diagnostics) == 0 {
+	} else if docsFound == 0 && len(res.Diagnostics) == 0 {
 		res.Diagnostics = append(res.Diagnostics, Diagnostic{
 			Code:           DiagNoJSONFound,
 			Offset:         win.TotalRead(),

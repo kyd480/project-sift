@@ -56,14 +56,57 @@ func TestAdversarialRepeatedStrayBracket(t *testing.T) {
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	if len(res.Documents) != repeats {
-		t.Fatalf("len(Documents) = %d, want %d", len(res.Documents), repeats)
+	maxDocs := DefaultOptions().MaxDocuments
+	if res.Stats.DocumentsFound != repeats {
+		t.Fatalf("DocumentsFound = %d, want %d", res.Stats.DocumentsFound, repeats)
+	}
+	if len(res.Documents) != maxDocs {
+		t.Fatalf("len(Documents) = %d, want %d", len(res.Documents), maxDocs)
+	}
+	if res.Stats.SuppressedDocuments != repeats-maxDocs {
+		t.Fatalf("SuppressedDocuments = %d, want %d", res.Stats.SuppressedDocuments, repeats-maxDocs)
 	}
 	if !slices.Equal(res.Keys, []string{"a"}) {
 		t.Fatalf("Keys = %v, want [a]", res.Keys)
 	}
 	if res.Stats.RewindsPerformed != repeats {
 		t.Errorf("RewindsPerformed = %d, want %d", res.Stats.RewindsPerformed, repeats)
+	}
+}
+
+func TestMaxDocumentsCapPreservesKeys(t *testing.T) {
+	const totalDocs = 200
+	var sb strings.Builder
+	for i := range totalDocs - 1 {
+		if i > 0 {
+			sb.WriteByte(0x00)
+		}
+		sb.WriteString(`{"common":1}`)
+	}
+	sb.WriteByte(0x00)
+	sb.WriteString(`{"common":1,"tail":{"leaf":true}}`)
+
+	res, err := ExtractBytes(t.Context(), []byte(sb.String()))
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	maxDocs := DefaultOptions().MaxDocuments
+	if res.Stats.DocumentsFound != totalDocs {
+		t.Fatalf("DocumentsFound = %d, want %d", res.Stats.DocumentsFound, totalDocs)
+	}
+	if len(res.Documents) != maxDocs {
+		t.Fatalf("len(Documents) = %d, want %d", len(res.Documents), maxDocs)
+	}
+	if res.Stats.SuppressedDocuments != totalDocs-maxDocs {
+		t.Fatalf("SuppressedDocuments = %d, want %d", res.Stats.SuppressedDocuments, totalDocs-maxDocs)
+	}
+	wantPaths := []string{"common", "tail", "tail.leaf"}
+	if !slices.Equal(res.Keys, wantPaths) {
+		t.Fatalf("Keys = %v, want %v (keys from suppressed docs must still be extracted)", res.Keys, wantPaths)
+	}
+	wantFlat := []string{"common", "tail", "leaf"}
+	if !slices.Equal(res.FlatKeys, wantFlat) {
+		t.Fatalf("FlatKeys = %v, want %v", res.FlatKeys, wantFlat)
 	}
 }
 

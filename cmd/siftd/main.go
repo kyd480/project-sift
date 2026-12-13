@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strconv"
+	"strings"
 	"syscall"
 	"time"
 
@@ -23,13 +24,15 @@ import (
 
 func main() {
 	var (
-		addr             = flag.String("addr", envString("SIFT_ADDR", ":8080"), "HTTP listen address")
+		addr             = flag.String("addr", defaultListenAddr(), "HTTP listen address")
 		dbPath           = flag.String("db", envString("SIFT_DB", "data/sift.db"), "SQLite database path")
 		spoolDir         = flag.String("spool", envString("SIFT_SPOOL", "data/spool"), "Temporary binary payload spool directory")
+		staticDir        = flag.String("static-dir", envString("SIFT_STATIC_DIR", ""), "Optional directory of built dashboard static assets to serve at /")
 		workers          = flag.Int("workers", envInt("SIFT_WORKERS", max(1, runtime.NumCPU())), "Number of background extraction workers")
 		queueSize        = flag.Int("queue-size", envInt("SIFT_QUEUE_SIZE", 64), "Bounded batch job queue capacity")
 		maxPayloadBytes  = flag.Int64("max-payload-bytes", envInt64("SIFT_MAX_PAYLOAD_BYTES", 256<<20), "Maximum single payload size in bytes")
 		maxBatchPayloads = flag.Int("max-batch-payloads", envInt("SIFT_MAX_BATCH_PAYLOADS", 500), "Maximum payloads per batch")
+		rateLimitRPM     = flag.Int("rate-limit-rpm", envInt("SIFT_RATE_LIMIT_RPM", 0), "Optional per-IP POST /v1/batches requests per minute limit (0 disables)")
 		corsOrigin       = flag.String("cors-origin", envString("SIFT_CORS_ORIGIN", "http://localhost:5173"), "Allowed CORS origin(s), comma-separated or '*'")
 		apiKey           = flag.String("api-key", envString("SIFT_API_KEY", ""), "Optional API key required via X-API-Key or Bearer token")
 	)
@@ -82,9 +85,11 @@ func main() {
 	}
 
 	handler := api.NewServer(svc, api.ServerConfig{
-		CORSOrigin: *corsOrigin,
-		APIKey:     *apiKey,
-		Logger:     logger,
+		CORSOrigin:   *corsOrigin,
+		APIKey:       *apiKey,
+		StaticDir:    *staticDir,
+		RateLimitRPM: *rateLimitRPM,
+		Logger:       logger,
 	})
 
 	srv := &http.Server{
@@ -96,7 +101,14 @@ func main() {
 
 	errCh := make(chan error, 1)
 	go func() {
-		logger.Info("siftd listening", "addr", *addr, "docs", "/docs", "db", *dbPath, "spool", *spoolDir)
+		logger.Info("siftd listening",
+			"addr", *addr,
+			"docs", "/docs",
+			"db", *dbPath,
+			"spool", *spoolDir,
+			"staticDir", *staticDir,
+			"rateLimitRpm", *rateLimitRPM,
+		)
 		if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			errCh <- err
 		}
@@ -122,6 +134,16 @@ func main() {
 		logger.Error("pipeline shutdown failed", "error", err)
 	}
 	logger.Info("siftd stopped")
+}
+
+func defaultListenAddr() string {
+	if addr := os.Getenv("SIFT_ADDR"); addr != "" {
+		return addr
+	}
+	if port := os.Getenv("PORT"); port != "" {
+		return ":" + strings.TrimPrefix(port, ":")
+	}
+	return ":8080"
 }
 
 func envString(key, fallback string) string {

@@ -511,3 +511,172 @@ func TestRestartRecovery(t *testing.T) {
 		t.Fatalf("lost batch mismatch: %+v", b2)
 	}
 }
+
+func TestStaticSPAServingAndFallback(t *testing.T) {
+	staticRoot := t.TempDir()
+	assetsDir := filepath.Join(staticRoot, "assets")
+	if err := os.MkdirAll(assetsDir, 0o750); err != nil {
+		t.Fatalf("mkdir assets: %v", err)
+	}
+	indexHTML := "<!doctype html><html><body>Project Sift SPA</body></html>"
+	assetJS := "console.log('sift');"
+	if err := os.WriteFile(filepath.Join(staticRoot, "index.html"), []byte(indexHTML), 0o600); err != nil {
+		t.Fatalf("write index.html: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(assetsDir, "app.js"), []byte(assetJS), 0o600); err != nil {
+		t.Fatalf("write app.js: %v", err)
+	}
+
+	ts, _, _, _ := newTestServer(t, pipeline.Config{Workers: 1, QueueSize: 8}, ServerConfig{
+		StaticDir: staticRoot,
+		APIKey:    "spa-secret",
+	})
+
+	// 1. Root serves index.html with no-cache, even when APIKey is configured.
+	rootResp, err := http.Get(ts.URL + "/")
+	if err != nil {
+		t.Fatalf("GET /: %v", err)
+	}
+	rootBody, _ := io.ReadAll(rootResp.Body)
+	_ = rootResp.Body.Close()
+	if rootResp.StatusCode != http.StatusOK || string(rootBody) != indexHTML {
+		t.Fatalf("GET / status=%d body=%q", rootResp.StatusCode, rootBody)
+	}
+	if cc := rootResp.Header.Get("Cache-Control"); cc != "no-cache" {
+		t.Errorf("GET / Cache-Control = %q, want no-cache", cc)
+	}
+
+	// 2. Hashed asset serves with immutable cache header.
+	jsResp, err := http.Get(ts.URL + "/assets/app.js")
+	if err != nil {
+		t.Fatalf("GET /assets/app.js: %v", err)
+	}
+	jsBody, _ := io.ReadAll(jsResp.Body)
+	_ = jsResp.Body.Close()
+	if jsResp.StatusCode != http.StatusOK || string(jsBody) != assetJS {
+		t.Fatalf("GET /assets/app.js status=%d body=%q", jsResp.StatusCode, jsBody)
+	}
+	if cc := jsResp.Header.Get("Cache-Control"); !strings.Contains(cc, "immutable") {
+		t.Errorf("GET /assets/app.js Cache-Control = %q", cc)
+	}
+
+	// 3. Unknown client route falls back to index.html.
+	spaResp, err := http.Get(ts.URL + "/batches/b_123")
+	if err != nil {
+		t.Fatalf("GET /batches/b_123: %v", err)
+	}
+	spaBody, _ := io.ReadAll(spaResp.Body)
+	_ = spaResp.Body.Close()
+	if spaResp.StatusCode != http.StatusOK || string(spaBody) != indexHTML {
+		t.Fatalf("SPA fallback status=%d body=%q", spaResp.StatusCode, spaBody)
+	}
+
+	// 4. Missing asset returns 404 (not index.html).
+	missAssetResp, err := http.Get(ts.URL + "/assets/missing.js")
+	if err != nil {
+		t.Fatalf("GET /assets/missing.js: %v", err)
+	}
+	_ = missAssetResp.Body.Close()
+	if missAssetResp.StatusCode != http.StatusNotFound {
+		t.Fatalf("missing asset status = %d, want 404", missAssetResp.StatusCode)
+	}
+
+	// 5. Unknown /v1/* path still requires auth or returns JSON 404 (not index.html).
+	unauthAPI, err := http.Get(ts.URL + "/v1/batches")
+	if err != nil {
+		t.Fatalf("GET /v1/batches: %v", err)
+	}
+	_ = unauthAPI.Body.Close()
+	if unauthAPI.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("GET /v1/batches without key status = %d, want 401", unauthAPI.StatusCode)
+	}
+
+	unkReq, _ := http.NewRequest(http.MethodGet, ts.URL+"/v1/unknown", nil)
+	unkReq.Header.Set("X-API-Key", "spa-secret")
+	unkResp, err := http.DefaultClient.Do(unkReq)
+	if err != nil {
+		t.Fatalf("GET /v1/unknown: %v", err)
+	}
+	var env errorEnvelope
+	_ = json.NewDecoder(unkResp.Body).Decode(&env)
+	_ = unkResp.Body.Close()
+	if unkResp.StatusCode != http.StatusNotFound || env.Error.Code != "not_found" {
+		t.Fatalf("GET /v1/unknown status=%d env=%+v", unkResp.StatusCode, env)
+	}
+
+	// 6. /healthz and /docs continue working cleanly.
+	for _, p := range []string{"/healthz", "/docs"} {
+		resp, err := http.Get(ts.URL + p)
+		if err != nil {
+			t.Fatalf("GET %s: %v", p, err)
+		}
+		_ = resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("GET %s status = %d, want 200", p, resp.StatusCode)
+		}
+	}
+}
+
+func TestUploadRateLimiting(t *testing.T) {
+	ts, _, _, _ := newTestServer(t, pipeline.Config{Workers: 2, QueueSize: 16}, ServerConfig{
+		RateLimitRPM: 2,
+	})
+
+	postForIP := func(ip string) *http.Response {
+		t.Helper()
+		req, err := http.NewRequest(http.MethodPost, ts.URL+"/v1/batches", strings.NewReader(`{"ok":true}`))
+		if err != nil {
+			t.Fatalf("NewRequest: %v", err)
+		}
+		req.Header.Set("Content-Type", ingest.MediaTypeOctetStream)
+		req.Header.Set("X-Forwarded-For", ip)
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatalf("Do POST: %v", err)
+		}
+		return resp
+	}
+
+	// First 2 uploads from 203.0.113.10 succeed.
+	for i := range 2 {
+		r := postForIP("203.0.113.10")
+		_ = r.Body.Close()
+		if r.StatusCode != http.StatusAccepted {
+			t.Fatalf("upload %d status = %d, want 202", i+1, r.StatusCode)
+		}
+	}
+
+	// 3rd upload from same IP triggers 429 with Retry-After and rate_limited code.
+	r3 := postForIP("203.0.113.10")
+	var env errorEnvelope
+	_ = json.NewDecoder(r3.Body).Decode(&env)
+	_ = r3.Body.Close()
+	if r3.StatusCode != http.StatusTooManyRequests {
+		t.Fatalf("3rd upload status = %d, want 429", r3.StatusCode)
+	}
+	if r3.Header.Get("Retry-After") == "" {
+		t.Errorf("expected Retry-After header on 429 response")
+	}
+	if env.Error.Code != "rate_limited" {
+		t.Errorf("error.code = %q, want rate_limited", env.Error.Code)
+	}
+
+	// Separate client IP still succeeds.
+	other := postForIP("203.0.113.11")
+	_ = other.Body.Close()
+	if other.StatusCode != http.StatusAccepted {
+		t.Fatalf("other IP status = %d, want 202", other.StatusCode)
+	}
+
+	// GET requests from rate-limited IP are unaffected.
+	getReq, _ := http.NewRequest(http.MethodGet, ts.URL+"/v1/batches", nil)
+	getReq.Header.Set("X-Forwarded-For", "203.0.113.10")
+	getResp, err := http.DefaultClient.Do(getReq)
+	if err != nil {
+		t.Fatalf("GET /v1/batches: %v", err)
+	}
+	_ = getResp.Body.Close()
+	if getResp.StatusCode != http.StatusOK {
+		t.Fatalf("GET /v1/batches status = %d, want 200", getResp.StatusCode)
+	}
+}

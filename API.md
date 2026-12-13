@@ -19,13 +19,15 @@ Flags take precedence over environment variables.
 
 | Flag | Environment Variable | Default | Description |
 | :--- | :--- | :--- | :--- |
-| `-addr` | `SIFT_ADDR` | `:8080` | HTTP listen address |
+| `-addr` | `SIFT_ADDR` (or `PORT`) | `:8080` | HTTP listen address (`PORT` sets `:<PORT>` on hosts like Render when `SIFT_ADDR` is unset) |
 | `-db` | `SIFT_DB` | `data/sift.db` | SQLite WAL database path |
 | `-spool` | `SIFT_SPOOL` | `data/spool` | Temp directory for streaming raw uploads before extraction |
+| `-static-dir` | `SIFT_STATIC_DIR` | `""` (disabled) | Optional directory of built Vite dashboard assets (`web/dist`) served at `/` with SPA fallback |
 | `-workers` | `SIFT_WORKERS` | `NumCPU` | Number of concurrent extraction workers |
 | `-queue-size` | `SIFT_QUEUE_SIZE` | `64` | Bounded batch queue capacity (`503` when full) |
 | `-max-payload-bytes` | `SIFT_MAX_PAYLOAD_BYTES` | `268435456` (`256 MiB`) | Max bytes per individual payload |
 | `-max-batch-payloads` | `SIFT_MAX_BATCH_PAYLOADS` | `500` | Max payloads per batch |
+| `-rate-limit-rpm` | `SIFT_RATE_LIMIT_RPM` | `0` (disabled) | Optional per-IP requests/minute limit on `POST /v1/batches` (`429` + `Retry-After` when exceeded) |
 | `-cors-origin` | `SIFT_CORS_ORIGIN` | `http://localhost:5173` | Allowed CORS origin(s), comma-separated or `*` |
 | `-api-key` | `SIFT_API_KEY` | `""` (open) | Optional static API key (`X-API-Key` or `Authorization: Bearer ...`) |
 
@@ -221,4 +223,5 @@ All error responses return a uniform JSON envelope (`{"error":{"code":"...","mes
 | `404` | `batch_not_found` | Unknown `batchId` |
 | `413` | `payload_too_large` | Payload exceeds `-max-payload-bytes` or batch exceeds `-max-batch-payloads` |
 | `415` | `unsupported_media_type` | `Content-Type` other than `octet-stream`, `vnd.ripsim.framed`, or `multipart/form-data` |
+| `429` | `rate_limited` | Per-IP `POST /v1/batches` rate limit exceeded (`Retry-After` seconds included) |
 | `503` | `queue_full` / `unhealthy` | Worker queue saturated (`Retry-After: 2`) or SQLite probe failed |

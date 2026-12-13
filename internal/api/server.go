@@ -7,7 +7,11 @@ import (
 	"encoding/hex"
 	"log/slog"
 	"net/http"
+	"os"
+	"path"
+	"path/filepath"
 	"runtime/debug"
+	"strconv"
 	"strings"
 	"time"
 
@@ -18,17 +22,20 @@ type contextKey string
 
 const requestIDKey contextKey = "requestID"
 
-// ServerConfig configures HTTP middleware and security behavior.
+// ServerConfig configures HTTP middleware, static SPA serving, and security behavior.
 type ServerConfig struct {
-	CORSOrigin string
-	APIKey     string
-	Logger     *slog.Logger
+	CORSOrigin   string
+	APIKey       string
+	StaticDir    string
+	RateLimitRPM int
+	Logger       *slog.Logger
 }
 
 // Server wraps the pipeline Service as an http.Handler.
 type Server struct {
 	svc     *pipeline.Service
 	cfg     ServerConfig
+	limiter *ipRateLimiter
 	handler http.Handler
 }
 
@@ -42,12 +49,13 @@ func NewServer(svc *pipeline.Service, cfg ServerConfig) *Server {
 	}
 
 	s := &Server{
-		svc: svc,
-		cfg: cfg,
+		svc:     svc,
+		cfg:     cfg,
+		limiter: newIPRateLimiter(cfg.RateLimitRPM),
 	}
 
 	mux := http.NewServeMux()
-	mux.HandleFunc("POST /v1/batches", s.handleUploadBatch)
+	mux.HandleFunc("POST /v1/batches", s.withUploadRateLimit(s.handleUploadBatch))
 	mux.HandleFunc("GET /v1/batches", s.handleListBatches)
 	mux.HandleFunc("GET /v1/batches/{batchId}", s.handleGetBatch)
 	mux.HandleFunc("GET /v1/batches/{batchId}/events", s.handleBatchEvents)
@@ -57,6 +65,9 @@ func NewServer(svc *pipeline.Service, cfg ServerConfig) *Server {
 	mux.HandleFunc("GET /swagger", s.handleSwaggerRedirect)
 	mux.HandleFunc("GET /healthz", s.handleHealthz)
 	mux.HandleFunc("GET /metrics", s.handleMetrics)
+	if cfg.StaticDir != "" {
+		mux.Handle("GET /", s.staticSPAHandler(cfg.StaticDir))
+	}
 
 	var h http.Handler = mux
 	h = s.withAuth(h)
@@ -129,7 +140,7 @@ func (s *Server) withAuth(next http.Handler) http.Handler {
 	}
 	expected := []byte(s.cfg.APIKey)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method == http.MethodOptions || (r.Method == http.MethodGet && isPublicGetPath(r.URL.Path)) {
+		if r.Method == http.MethodOptions || (r.Method == http.MethodGet && s.isPublicGetRequest(r.URL.Path)) {
 			next.ServeHTTP(w, r)
 			return
 		}
@@ -206,6 +217,82 @@ func matchOrigin(origin string, allowed []string) string {
 		return allowed[0]
 	}
 	return ""
+}
+
+func (s *Server) withUploadRateLimit(next http.HandlerFunc) http.HandlerFunc {
+	if s.limiter == nil {
+		return next
+	}
+	return func(w http.ResponseWriter, r *http.Request) {
+		allowed, retryAfter := s.limiter.allow(clientIP(r), time.Now())
+		if !allowed {
+			w.Header().Set("Retry-After", strconv.Itoa(retryAfter))
+			writeError(w, http.StatusTooManyRequests, "rate_limited", "upload rate limit exceeded; retry shortly")
+			return
+		}
+		next(w, r)
+	}
+}
+
+func (s *Server) staticSPAHandler(rootDir string) http.Handler {
+	absRoot, absErr := filepath.Abs(rootDir)
+	indexPath := filepath.Join(absRoot, "index.html")
+
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasPrefix(r.URL.Path, "/v1/") || r.URL.Path == "/v1" {
+			writeError(w, http.StatusNotFound, "not_found", "endpoint not found")
+			return
+		}
+		if absErr != nil {
+			http.NotFound(w, r)
+			return
+		}
+
+		cleanPath := path.Clean("/" + r.URL.Path)
+		relPath := strings.TrimPrefix(cleanPath, "/")
+		if relPath == "" {
+			relPath = "index.html"
+		}
+
+		target := filepath.Join(absRoot, filepath.FromSlash(relPath))
+		relCheck, relErr := filepath.Rel(absRoot, target)
+		if relErr != nil || relCheck == ".." || strings.HasPrefix(relCheck, ".."+string(filepath.Separator)) {
+			http.NotFound(w, r)
+			return
+		}
+
+		if info, err := os.Stat(target); err == nil && !info.IsDir() {
+			if strings.HasPrefix(cleanPath, "/assets/") {
+				w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
+			} else if cleanPath == "/" || cleanPath == "/index.html" {
+				w.Header().Set("Cache-Control", "no-cache")
+			}
+			http.ServeFile(w, r, target)
+			return
+		}
+
+		if strings.HasPrefix(cleanPath, "/assets/") {
+			http.NotFound(w, r)
+			return
+		}
+
+		if info, err := os.Stat(indexPath); err != nil || info.IsDir() {
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("Cache-Control", "no-cache")
+		http.ServeFile(w, r, indexPath)
+	})
+}
+
+func (s *Server) isPublicGetRequest(p string) bool {
+	if isPublicGetPath(p) {
+		return true
+	}
+	if s.cfg.StaticDir != "" && !strings.HasPrefix(p, "/v1/") && p != "/v1" && p != "/metrics" {
+		return true
+	}
+	return false
 }
 
 func isPublicGetPath(p string) bool {

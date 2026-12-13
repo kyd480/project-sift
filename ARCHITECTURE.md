@@ -141,6 +141,7 @@ Keys extracted while scanning a candidate are added only to candidate-local `doc
 | `MaxNumberBytes` | `1024` | Unbounded numeric token scanning | `malformed_json` |
 | `MaxKeysPerDoc` | `100,000` | Unique-key map explosion in one document | `key_limit_exceeded` |
 | `MaxDiagnostics` | `100` | Diagnostic slice OOM on repeated malformed inputs (`SuppressedDiagnostics` tracks overflow) | *(caps `Diagnostics`)* |
+| `MaxDocuments` | `100` | Document metadata slice/SQLite/SSE blowup on high-document streams (`SuppressedDocuments` tracks overflow while 100% of keys still extract) | *(caps `Documents`)* |
 | `MaxRewindBytes` | `64 KiB` | Unbounded stream buffering on stray `[` recovery | `rewind_budget_exhausted` |
 
 ---
@@ -216,16 +217,51 @@ flowchart LR
 
 ---
 
-## 7. Quick Orientation for Contributors & AI Agents
+## 7. Operator Dashboard & Single-Container Deployment (Phase 3)
 
-1. **Before editing Go code**: Read [AGENT.md](AGENT.md) — in particular, `pkg/sift` must stay **stdlib-only**, never break the **Peek-Before-Fail** invariant, and keep `encoding/json.Valid` true on every emitted `Document` slice.
+Phase 3 adds a React `19.3` + TypeScript `6.0` + Vite `8.4` + Tailwind CSS `4` operator workbench in [web/](web/), packaged alongside `siftd` into a single container via [Dockerfile](Dockerfile).
+
+### 7.1 Frontend Architecture (`web/src/`)
+
+```text
+HeaderBar (healthz + cold-start banner + metrics + Swagger link + Light/Dark toggle)
+├── Left Column
+│   ├── UploadPanel (Files tab: staged editable batch; Raw Hex tab: hex parser -> stage or immediate upload)
+│   └── BatchList (All / Busy / Completed / Failed filters, pagination, live busy progress bars)
+└── Right Column (BatchDetail via useBatchStream)
+    ├── Progress Header + Payload Selector Strip (All or #0..#N)
+    ├── KeyBrowser (Canonical Paths vs Flat toggle, List vs Tree view, search, Copy / JSON / CSV)
+    └── DiagnosticViewer (Diagnostic metadata + 16-byte aligned Hex/ASCII context highlighting focusOffset)
+```
+
+### 7.2 Phase 3 Design Decisions
+
+1. **Live SSE with automatic HTTP polling fallback (`useBatchStream`)**: Subscribes to `GET /v1/batches/{batchId}/events?keyFormat=...` while a batch is `busy`. If `EventSource` errors or disconnects (e.g., proxy timeout or mobile suspend), `useBatchStream` closes the stream and automatically polls `GET /v1/batches/{batchId}` every `1.5s` until the batch reaches `completed` or `failed`.
+2. **Staged multi-payload uploads + Raw Hex workbench (`UploadPanel`)**: Operators can drag-and-drop multiple `.bin` files into an editable staging list OR paste hex dumps into the **Raw Hex** tab (`0x`-prefixed, space-separated, or contiguous hex), validate decoded byte counts inline, and either **Stage into Batch** (combining multiple files/hex buffers into one `multipart/form-data` batch) or **Extract Now**.
+3. **Render free-tier cold-start resilience**: Polling `/healthz` surfaces a non-blocking `Waking up / reconnecting…` banner if the hosted container is waking from sleep, and a lightweight per-IP token-bucket rate limiter (`internal/api/ratelimit.go`, configurable via `-rate-limit-rpm` / `SIFT_RATE_LIMIT_RPM`) guards `POST /v1/batches` with `429 Too Many Requests` + `Retry-After`.
+4. **Same-origin static SPA serving (`-static-dir`)**: `siftd` serves built `web/dist` assets directly at `/` (with `immutable` caching on `/assets/*` and SPA fallback to `index.html` for unknown non-API GET routes), while keeping `/v1/*` JSON 404/API semantics, `/docs`, `/openapi.yaml`, `/healthz`, and `/metrics` isolated.
+
+---
+
+## 8. Quick Orientation for Contributors & AI Agents
+
+1. **Before editing Go or Frontend code**: Read [AGENT.md](AGENT.md) — in particular, `pkg/sift` must stay **stdlib-only**, never break the **Peek-Before-Fail** invariant, and keep `encoding/json.Valid` true on every emitted `Document` slice; `web/` enforces TypeScript 6 strict compiler flags, React 19 Compiler-safe hooks, and ESLint `--max-warnings=0`.
 2. **API Contract**: See [API.md](API.md) and [api/openapi.yaml](api/openapi.yaml) for endpoint payloads, SSE event schemas, and error codes.
 3. **Verify every change**:
    ```bash
+   # Backend (repo root)
    go list -f '{{.Imports}}' ./pkg/sift
    gofmt -l .
    go vet ./...
    go fix -diff ./...
    go test -v -race ./...
    go test -fuzz=FuzzExtract -fuzztime=5s ./pkg/sift
+
+   # Frontend (web/, Node 26 LTS)
+   cd web
+   npm run format:check
+   npm run lint
+   npm run typecheck
+   npm test
+   npm run build
    ```
