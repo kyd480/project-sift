@@ -1,10 +1,10 @@
 # Project Sift
 
-**Binary Payload Key Extraction Pipeline** built from the [Project Sift Epic Proposal](docs/RiPSIM-Project-Sift-Epic-Proposal.pdf).
+**Binary Payload Key Extraction Pipeline** — a single-pass streaming JSON carver, async HTTP ingestion service, and React operator dashboard.
 
 Project Sift ingests opaque binary partner payloads, carves embedded RFC 8259 JSON objects in a single bounded-memory streaming pass, and exposes extracted flat schema keys and structured diagnostics to downstream consumers and operators.
 
-See [ARCHITECTURE.md](ARCHITECTURE.md) for a high-level walkthrough, data flow diagrams, diagnostic catalog, and edge-case behavior, [DECISIONS.md](DECISIONS.md) for engineering trade-offs, [API.md](API.md) (and [api/openapi.yaml](api/openapi.yaml)) for the HTTP API contract, [PERFORMANCE.md](PERFORMANCE.md) for throughput, memory, and fuzzing results, and [AGENT.md](AGENT.md) for engineering and linting standards.
+See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for a high-level walkthrough, data flow diagrams, diagnostic catalog, and edge-case behavior, [docs/DECISIONS.md](docs/DECISIONS.md) for engineering trade-offs, [docs/API.md](docs/API.md) (and [api/openapi.yaml](api/openapi.yaml)) for the HTTP API contract, [docs/PERFORMANCE.md](docs/PERFORMANCE.md) for throughput, memory, and fuzzing results, and [docs/AGENT.md](docs/AGENT.md) for engineering and linting standards.
 
 ## Architecture & Phase Status
 
@@ -13,7 +13,7 @@ See [ARCHITECTURE.md](ARCHITECTURE.md) for a high-level walkthrough, data flow d
 | **Phase 1** | `pkg/sift` — Zero-dependency streaming binary JSON carver & key extractor | Complete |
 | **Phase 2** | `cmd/siftd` — Go `1.27.4` HTTP API, `modernc.org/sqlite` (`v1.64.x`) WAL store, worker pool, SSE, OpenAPI 3.1 | Complete |
 | **Phase 3** | `web/` — React `19.3` + TypeScript `6.0` + Vite `8.4` + Tailwind CSS `4` operator dashboard + single-container `Dockerfile` | Complete |
-| **Phase 4** | End-to-end integration tests ([e2e_test.go](internal/api/e2e_test.go)), performance & memory report ([PERFORMANCE.md](PERFORMANCE.md)), final docs | Complete |
+| **Phase 4** | End-to-end integration tests ([e2e_test.go](internal/api/e2e_test.go)), performance & memory report ([PERFORMANCE.md](docs/PERFORMANCE.md)), final docs | Complete |
 
 ## Repository Layout
 
@@ -27,12 +27,13 @@ See [ARCHITECTURE.md](ARCHITECTURE.md) for a high-level walkthrough, data flow d
 │   └── api/             # Stdlib ServeMux handlers, auth, CORS, rate limiter, SPA static serving, E2E tests
 ├── api/                 # Embedded OpenAPI 3.1 spec + Swagger UI (/docs)
 ├── web/                 # React 19.3 + TypeScript 6.0 + Vite 8.4 + Tailwind CSS 4 operator workbench
-├── samples/             # Proposal fixtures (payload-a/b/c.bin) + design-decision edge cases
-├── ARCHITECTURE.md      # Diagrams, package maps, and 9-code diagnostic reference
-├── DECISIONS.md         # Trade-off log (flat keys, single-pass scanning, normalized SQLite schema)
-├── API.md               # HTTP API walkthrough & curl examples
-├── PERFORMANCE.md       # Benchmark, memory footprint, and 1.3M-run fuzz report
-└── AGENT.md             # Go & Frontend coding, linting, and testing standards
+├── samples/             # Sample payloads (payload-a/b/c.bin) + design-decision edge cases
+└── docs/
+    ├── ARCHITECTURE.md  # Diagrams, package maps, and 9-code diagnostic reference
+    ├── DECISIONS.md     # Trade-off log (flat keys, single-pass scanning, normalized SQLite schema)
+    ├── API.md           # HTTP API walkthrough & curl examples
+    ├── PERFORMANCE.md   # Benchmark, memory footprint, and 1.3M-run fuzz report
+    └── AGENT.md         # Go & Frontend coding, linting, and testing standards
 ```
 
 ## Requirements
@@ -45,7 +46,7 @@ See [ARCHITECTURE.md](ARCHITECTURE.md) for a high-level walkthrough, data flow d
 Project Sift performs **best-effort valid-object flat key extraction**:
 
 * **Complete valid objects only**: Keys are staged per candidate JSON object and committed only when the root `{...}` closes cleanly. Truncated or malformed fragments are recorded in `Diagnostics` with byte offsets and never pollute `Keys`.
-* **Deduplicated flat keys**: Extracts unique field names in encounter order across nested objects and arrays of objects (aligned with the Proposal v0 sketch). See [DECISIONS.md](DECISIONS.md) for the key-collision trade-off and upgrade path.
+* **Deduplicated flat keys**: Extracts unique field names in encounter order across nested objects and arrays of objects (aligned with the Proposal v0 sketch). See [docs/DECISIONS.md](docs/DECISIONS.md) for the key-collision trade-off and upgrade path.
 
 ### Proposal Sample Payloads
 
@@ -66,7 +67,7 @@ import (
 	"log"
 	"os"
 
-	"github.com/ripsim/project-sift/pkg/sift"
+	"github.com/kyd480/project-sift/pkg/sift"
 )
 
 func main() {
@@ -99,7 +100,7 @@ For in-memory slices, call `sift.ExtractBytes(ctx, data)`.
 go run ./cmd/siftd
 ```
 
-The server listens on `:8080` by default (storing SQLite state in `data/sift.db` and temporary upload spools in `data/spool`), serves interactive **Swagger UI** at `http://localhost:8080/docs` (`/swagger` redirects to `/docs`), serves the OpenAPI 3.1 spec at `GET /openapi.yaml`, health probes at `GET /healthz`, and JSON metrics at `GET /metrics`. See [API.md](API.md) for full `curl` examples, SSE streaming, flags, and environment variables.
+The server listens on `:8080` by default (storing SQLite state in `data/sift.db` and temporary upload spools in `data/spool`), serves interactive **Swagger UI** at `http://localhost:8080/docs` (`/swagger` redirects to `/docs`), serves the OpenAPI 3.1 spec at `GET /openapi.yaml`, health probes at `GET /healthz`, and JSON metrics at `GET /metrics`. See [docs/API.md](docs/API.md) for full `curl` examples, SSE streaming, flags, and environment variables.
 
 ## Running & Verifying the Frontend Dashboard (`web/`)
 

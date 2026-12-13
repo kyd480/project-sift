@@ -15,7 +15,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/ripsim/project-sift/internal/pipeline"
+	"github.com/kyd480/project-sift/internal/pipeline"
 )
 
 type contextKey string

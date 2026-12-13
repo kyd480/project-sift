@@ -1,4 +1,4 @@
-module github.com/ripsim/project-sift
+module github.com/kyd480/project-sift
 
 go 1.27.4
 

@@ -12,7 +12,7 @@ All outputs below were verified against `sift.Extract` using `DefaultOptions()`.
 | [payload-b.bin](payload-b.bin) | 65 B | Binary framing wrapping nested object `{"sku":"X-100","qty":5,"warehouse":{"zone":"C4"}}` | `sku`, `qty`, `warehouse`, `zone` | 0 diags |
 | [payload-c.bin](payload-c.bin) | 53 B | `{BB` binary false-start + `{"note":"use { with care","status":"ok"}` | `note`, `status` | 0 diags, `FalseStartsSkipped: 1` |
 
-## 2. Design Decision Edge-Case Payloads ([ARCHITECTURE.md Section 5](../ARCHITECTURE.md#5-design-decisions--edge-case-behavior-matrix))
+## 2. Design Decision Edge-Case Payloads ([ARCHITECTURE.md Section 5](../docs/ARCHITECTURE.md#5-design-decisions--edge-case-behavior-matrix))
 
 | File | Decision # | Size | Edge Case Exercised | Expected `keys` | Expected Diagnostics / Stats |
 | :--- | :---: | ---: | :--- | :--- | :--- |

@@ -7,7 +7,7 @@ import (
 	"io"
 	"strings"
 
-	"github.com/ripsim/project-sift/internal/store"
+	"github.com/kyd480/project-sift/internal/store"
 )
 
 // CaptureHexContext reads up to 2*radius bytes centered around focusOffset from r

@@ -18,9 +18,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/ripsim/project-sift/internal/ingest"
-	"github.com/ripsim/project-sift/internal/pipeline"
-	"github.com/ripsim/project-sift/internal/store"
+	"github.com/kyd480/project-sift/internal/ingest"
+	"github.com/kyd480/project-sift/internal/pipeline"
+	"github.com/kyd480/project-sift/internal/store"
 )
 
 func mustHex(t *testing.T, s string) []byte {

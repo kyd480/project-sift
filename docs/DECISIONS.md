@@ -1,6 +1,6 @@
 # Project Sift — Engineering Decisions & Trade-Offs (`DECISIONS.md`)
 
-> **Purpose**: Concise summary of the core architectural choices and trade-offs made in Project Sift, aligned with [docs/RiPSIM-Project-Sift-Epic-Proposal.pdf](docs/RiPSIM-Project-Sift-Epic-Proposal.pdf). For a module-by-module walkthrough, see [ARCHITECTURE.md](ARCHITECTURE.md).
+> **Purpose**: Concise summary of the core architectural choices and trade-offs made in Project Sift, aligned with the Project Sift technical requirements. For a module-by-module walkthrough, see [ARCHITECTURE.md](ARCHITECTURE.md).
 
 ---
 

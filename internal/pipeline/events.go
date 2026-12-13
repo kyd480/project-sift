@@ -4,7 +4,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/ripsim/project-sift/internal/store"
+	"github.com/kyd480/project-sift/internal/store"
 )
 
 // EventType names the Server-Sent Events emitted for a batch lifecycle.

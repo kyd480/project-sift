@@ -14,9 +14,9 @@ import (
 	"sync"
 	"time"
 
-	"github.com/ripsim/project-sift/internal/ingest"
-	"github.com/ripsim/project-sift/internal/store"
-	"github.com/ripsim/project-sift/pkg/sift"
+	"github.com/kyd480/project-sift/internal/ingest"
+	"github.com/kyd480/project-sift/internal/store"
+	"github.com/kyd480/project-sift/pkg/sift"
 )
 
 var (

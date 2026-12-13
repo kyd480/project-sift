@@ -6,7 +6,7 @@ import (
 	"errors"
 	"time"
 
-	"github.com/ripsim/project-sift/pkg/sift"
+	"github.com/kyd480/project-sift/pkg/sift"
 )
 
 // ErrNotFound is returned when a requested batch does not exist in the store.

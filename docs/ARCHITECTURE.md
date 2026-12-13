@@ -1,6 +1,6 @@
 # Project Sift — Architecture & Design Decisions
 
-> **Audience**: This document is written for both **first-time readers** (no prior context required) and **AI agents / engineers** maintaining or extending the repository. For focused architectural trade-offs and v0 alignment notes, see [DECISIONS.md](DECISIONS.md). For coding conventions and mandatory test commands, see [AGENT.md](AGENT.md). For quickstart usage, see [README.md](README.md).
+> **Audience**: This document is written for both **first-time readers** (no prior context required) and **AI agents / engineers** maintaining or extending the repository. For focused architectural trade-offs and v0 alignment notes, see [DECISIONS.md](DECISIONS.md). For coding conventions and mandatory test commands, see [AGENT.md](AGENT.md). For quickstart usage, see [README.md](../README.md).
 
 ---
 
@@ -24,12 +24,12 @@ Why not use regex or `encoding/json.Unmarshal`?
 
 | File | Responsibility | Key Symbols |
 | :--- | :--- | :--- |
-| [types.go](pkg/sift/types.go) | Public API contract, configuration guardrails, diagnostic codes, and extension hooks | `Options`, `DefaultOptions`, `Result`, `Diagnostic`, `DiagnosticCode`, `Stats`, `ValueObserver`, `ProgressFunc` |
-| [reader.go](pkg/sift/reader.go) | Bounded-memory single-pass buffered byte window with 1-byte `PeekByte` and exact byte `Offset` | `byteWindow`, `newByteWindow`, `Offset`, `TotalRead`, `PeekByte`, `ReadByte`, `refill` |
-| [scanner.go](pkg/sift/scanner.go) | Streaming binary scanner, iterative RFC 8259 lexer/parser, and candidate commit/rollback | `Extractor`, `NewExtractor`, `Extract`, `ExtractBytes`, `parseCandidate`, `readJSONString`, `skipJSONNumber`, `skipLiteral` |
-| [keyset.go](pkg/sift/keyset.go) | Encounter-ordered deduplicated key set | `keySet`, `newKeySet`, `Add`, `Len`, `Reset`, `Items` |
-| [sift_test.go](pkg/sift/sift_test.go) | Unit tests for Proposal Sample Payloads A/B/C, chunk boundaries (`iotest.OneByteReader`), malformed recovery, and hooks | `TestSamplePayloadsFromProposal`, `TestWellFormedStructures`, `TestMalformedAndRecovery` |
-| [adversarial_test.go](pkg/sift/adversarial_test.go) | Stress tests (brace/bracket storms, deep nesting, key explosion, diagnostic floods, 100 MiB streams), benchmarks, and fuzz oracle | `TestAdversarialBraceStorm`, `TestLargeStreamingPayload100MiB`, `BenchmarkExtract10MiBStream`, `FuzzExtract` |
+| [types.go](../pkg/sift/types.go) | Public API contract, configuration guardrails, diagnostic codes, and extension hooks | `Options`, `DefaultOptions`, `Result`, `Diagnostic`, `DiagnosticCode`, `Stats`, `ValueObserver`, `ProgressFunc` |
+| [reader.go](../pkg/sift/reader.go) | Bounded-memory single-pass buffered byte window with 1-byte `PeekByte` and exact byte `Offset` | `byteWindow`, `newByteWindow`, `Offset`, `TotalRead`, `PeekByte`, `ReadByte`, `refill` |
+| [scanner.go](../pkg/sift/scanner.go) | Streaming binary scanner, iterative RFC 8259 lexer/parser, and candidate commit/rollback | `Extractor`, `NewExtractor`, `Extract`, `ExtractBytes`, `parseCandidate`, `readJSONString`, `skipJSONNumber`, `skipLiteral` |
+| [keyset.go](../pkg/sift/keyset.go) | Encounter-ordered deduplicated key set | `keySet`, `newKeySet`, `Add`, `Len`, `Reset`, `Items` |
+| [sift_test.go](../pkg/sift/sift_test.go) | Unit tests for Proposal Sample Payloads A/B/C, chunk boundaries (`iotest.OneByteReader`), malformed recovery, and hooks | `TestSamplePayloadsFromProposal`, `TestWellFormedStructures`, `TestMalformedAndRecovery` |
+| [adversarial_test.go](../pkg/sift/adversarial_test.go) | Stress tests (brace/bracket storms, deep nesting, key explosion, diagnostic floods, 100 MiB streams), benchmarks, and fuzz oracle | `TestAdversarialBraceStorm`, `TestLargeStreamingPayload100MiB`, `BenchmarkExtract10MiBStream`, `FuzzExtract` |
 
 ---
 
@@ -94,7 +94,7 @@ flowchart TD
 ## 4. Core Mechanisms & Features Explained
 
 ### 4.1 Single-Pass Sliding Read Window (`byteWindow`)
-Instead of buffering the whole payload in memory, `byteWindow` ([reader.go](pkg/sift/reader.go)) maintains a small sliding read buffer (`ReadBufferSize`, defaulting to `64 KiB`).
+Instead of buffering the whole payload in memory, `byteWindow` ([reader.go](../pkg/sift/reader.go)) maintains a small sliding read buffer (`ReadBufferSize`, defaulting to `64 KiB`).
 * It tracks `baseOffset` and `pos` so `win.Offset()` always returns the exact 0-based byte offset from the start of the stream, even as older bytes are shifted out during `refill()`.
 * `PeekByte()` checks `w.pos < len(w.buf)` before reading more bytes, giving 1-byte lookahead with zero rewinding state.
 
@@ -131,7 +131,7 @@ To satisfy *"we should know when extraction fails and why"* without flooding ope
 3. **Peek-Before-Fail & Bounding**: The scanner leaves the cursor unconsumed at the offending byte (`Offset`) alongside the candidate's opening `{` (`CandidateStart`), caps stored entries at `MaxDiagnostics` (`100`), and counts any overflow in `Stats.SuppressedDiagnostics`.
 4. **Hex Context Capture (`siftd`)**: Right after `pkg/sift` finishes a spooled file — and immediately before deleting the raw file — the pipeline seeks to each diagnostic's `Offset` and captures `±32` bytes (`HexContext`) into SQLite so the dashboard can highlight both `CandidateStart` and the exact failure byte.
 
-#### Diagnostic Code Reference ([types.go](pkg/sift/types.go#L8-L18))
+#### Diagnostic Code Reference ([types.go](../pkg/sift/types.go#L8-L18))
 
 | Category | Code | Trigger Condition | Triggering Guardrail / Input Example |
 | :--- | :--- | :--- | :--- |
@@ -149,7 +149,7 @@ To satisfy *"we should know when extraction fails and why"* without flooding ope
 
 ## 5. Design Decisions & Edge-Case Behavior Matrix
 
-This section documents how `pkg/sift` behaves on ambiguous or adversarial inputs and **why** each trade-off was chosen (see [DECISIONS.md](DECISIONS.md) for the broader rationale and [samples/README.md](samples/README.md) for matching `.bin` fixtures).
+This section documents how `pkg/sift` behaves on ambiguous or adversarial inputs and **why** each trade-off was chosen (see [DECISIONS.md](DECISIONS.md) for the broader rationale and [samples/README.md](../samples/README.md) for matching `.bin` fixtures).
 
 | # | Scenario & Example Input | Pulled `Keys` | Diagnostic | Why & Trade-Off |
 | :--- | :--- | :--- | :--- | :--- |
@@ -173,13 +173,13 @@ While `pkg/sift` is a pure, stdlib-only streaming library, Phase 2 wraps it in t
 
 | Package / File | Responsibility | Key Symbols |
 | :--- | :--- | :--- |
-| [cmd/siftd/main.go](cmd/siftd/main.go) | CLI flags, environment config, SQLite/pipeline startup, graceful `SIGINT`/`SIGTERM` shutdown | `main` |
-| [api/openapi.yaml](api/openapi.yaml) & [api/embed.go](api/embed.go) | OpenAPI 3.1 contract embedded in binary and served at `GET /openapi.yaml` | `OpenAPISpec` |
-| [internal/ingest/ingest.go](internal/ingest/ingest.go) | Streaming upload spooler (`octet-stream`, `multipart/form-data`, `vnd.ripsim.framed`) | `SpoolBatch`, `WriteFramedPayloads`, `Limits`, `DefaultLimits` |
-| [internal/store/store.go](internal/store/store.go) & [internal/store/sqlite.go](internal/store/sqlite.go) | `Store` interface + pure-Go SQLite WAL persistence | `Store`, `SQLiteStore`, `OpenSQLite`, `Batch`, `PayloadExtract`, `HexContext` |
-| [internal/pipeline/service.go](internal/pipeline/service.go) | Bounded worker pool, restart recovery, progress updates, spool cleanup | `Service`, `NewService`, `UploadBatch`, `SubscribeBatch`, `CaptureHexContext` |
-| [internal/pipeline/events.go](internal/pipeline/events.go) & [internal/pipeline/metrics.go](internal/pipeline/metrics.go) | Non-blocking per-batch SSE fan-out and JSON observability metrics | `EventBroker`, `BatchEvent`, `Metrics`, `MetricsSnapshot` |
-| [internal/api/server.go](internal/api/server.go) & [internal/api/handlers.go](internal/api/handlers.go) | Stdlib `http.ServeMux` routes, CORS, request IDs, `slog` access logs, optional auth, rate limiter, SPA static serving, SSE | `Server`, `NewServer`, `ServerConfig` |
+| [cmd/siftd/main.go](../cmd/siftd/main.go) | CLI flags, environment config, SQLite/pipeline startup, graceful `SIGINT`/`SIGTERM` shutdown | `main` |
+| [api/openapi.yaml](../api/openapi.yaml) & [api/embed.go](../api/embed.go) | OpenAPI 3.1 contract embedded in binary and served at `GET /openapi.yaml` | `OpenAPISpec` |
+| [internal/ingest/ingest.go](../internal/ingest/ingest.go) | Streaming upload spooler (`octet-stream`, `multipart/form-data`, `vnd.ripsim.framed`) | `SpoolBatch`, `WriteFramedPayloads`, `Limits`, `DefaultLimits` |
+| [internal/store/store.go](../internal/store/store.go) & [internal/store/sqlite.go](../internal/store/sqlite.go) | `Store` interface + pure-Go SQLite WAL persistence | `Store`, `SQLiteStore`, `OpenSQLite`, `Batch`, `PayloadExtract`, `HexContext` |
+| [internal/pipeline/service.go](../internal/pipeline/service.go) | Bounded worker pool, restart recovery, progress updates, spool cleanup | `Service`, `NewService`, `UploadBatch`, `SubscribeBatch`, `CaptureHexContext` |
+| [internal/pipeline/events.go](../internal/pipeline/events.go) & [internal/pipeline/metrics.go](../internal/pipeline/metrics.go) | Non-blocking per-batch SSE fan-out and JSON observability metrics | `EventBroker`, `BatchEvent`, `Metrics`, `MetricsSnapshot` |
+| [internal/api/server.go](../internal/api/server.go) & [internal/api/handlers.go](../internal/api/handlers.go) | Stdlib `http.ServeMux` routes, CORS, request IDs, `slog` access logs, optional auth, rate limiter, SPA static serving, SSE | `Server`, `NewServer`, `ServerConfig` |
 
 ### 6.2 Service Data & Lifecycle Flow
 
@@ -218,7 +218,7 @@ flowchart LR
 
 ## 7. Operator Dashboard & Single-Container Deployment (Phase 3)
 
-Phase 3 adds a React `19.3` + TypeScript `6.0` + Vite `8.4` + Tailwind CSS `4` operator workbench in [web/](web/), packaged alongside `siftd` into a single container via [Dockerfile](Dockerfile).
+Phase 3 adds a React `19.3` + TypeScript `6.0` + Vite `8.4` + Tailwind CSS `4` operator workbench in [web/](../web/), packaged alongside `siftd` into a single container via [Dockerfile](../Dockerfile).
 
 ### 7.1 Frontend Architecture (`web/src/`)
 
@@ -245,7 +245,7 @@ HeaderBar (healthz + cold-start banner + metrics + Swagger link + Light/Dark tog
 ## 8. Quick Orientation for Contributors & AI Agents
 
 1. **Before editing Go or Frontend code**: Read [AGENT.md](AGENT.md) — in particular, `pkg/sift` must stay **stdlib-only**, never break the **Peek-Before-Fail** invariant, and keep `encoding/json.Valid` true on every carved `{...}` object in fuzz testing; `web/` enforces TypeScript 6 strict compiler flags, React 19 Compiler-safe hooks, and ESLint `--max-warnings=0`.
-2. **API Contract**: See [API.md](API.md) and [api/openapi.yaml](api/openapi.yaml) for endpoint payloads, SSE event schemas, and error codes.
+2. **API Contract**: See [API.md](API.md) and [api/openapi.yaml](../api/openapi.yaml) for endpoint payloads, SSE event schemas, and error codes.
 3. **Verify every change**:
    * Go: `gofmt -l cmd internal pkg`, `go vet ./cmd/... ./internal/... ./pkg/...`, `go fix -diff ./cmd/... ./internal/... ./pkg/...`, `go test -race ./cmd/... ./internal/... ./pkg/...`, plus `go test -run=^$ -bench=. -benchmem ./pkg/sift` and `go test -fuzz=FuzzExtract -fuzztime=5s ./pkg/sift` after modifying `pkg/sift`.
    * Frontend (`web/` under Node 26 LTS): `npm run format:check`, `npm run lint`, `npm run typecheck`, `npm test`, and `npm run build`.

@@ -1,6 +1,6 @@
 # Project Sift — HTTP API Guide (`siftd`)
 
-> **Machine-readable contract**: [api/openapi.yaml](api/openapi.yaml) (also served live at `GET /openapi.yaml`).  
+> **Machine-readable contract**: [api/openapi.yaml](../api/openapi.yaml) (also served live at `GET /openapi.yaml`).  
 > **Architecture & design decisions**: [ARCHITECTURE.md](ARCHITECTURE.md) and [DECISIONS.md](DECISIONS.md).
 
 This guide explains how to run `siftd`, upload binary partner feeds, monitor live batch progress, and consume extracted keys and diagnostics.

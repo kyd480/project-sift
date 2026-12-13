@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/ripsim/project-sift/pkg/sift"
+	"github.com/kyd480/project-sift/pkg/sift"
 )
 
 func TestSQLiteStoreLifecycleAndPersistence(t *testing.T) {
