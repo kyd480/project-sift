@@ -4,7 +4,7 @@
 
 Project Sift ingests opaque binary partner payloads, carves embedded RFC 8259 JSON objects in a single bounded-memory streaming pass, and exposes extracted flat schema keys and structured diagnostics to downstream consumers and operators.
 
-See [ARCHITECTURE.md](ARCHITECTURE.md) for a high-level walkthrough, data flow diagrams, and edge-case behavior, [DECISIONS.md](DECISIONS.md) for engineering trade-offs (including flat key collisions and `{}`-only scanning), [API.md](API.md) (and [api/openapi.yaml](api/openapi.yaml)) for the HTTP API contract, and [AGENT.md](AGENT.md) for engineering and linting standards.
+See [ARCHITECTURE.md](ARCHITECTURE.md) for a high-level walkthrough, data flow diagrams, diagnostic catalog, and edge-case behavior, [DECISIONS.md](DECISIONS.md) for engineering trade-offs, [API.md](API.md) (and [api/openapi.yaml](api/openapi.yaml)) for the HTTP API contract, [PERFORMANCE.md](PERFORMANCE.md) for throughput, memory, and fuzzing results, and [AGENT.md](AGENT.md) for engineering and linting standards.
 
 ## Architecture & Phase Status
 
@@ -13,7 +13,27 @@ See [ARCHITECTURE.md](ARCHITECTURE.md) for a high-level walkthrough, data flow d
 | **Phase 1** | `pkg/sift` — Zero-dependency streaming binary JSON carver & key extractor | Complete |
 | **Phase 2** | `cmd/siftd` — Go `1.27.4` HTTP API, `modernc.org/sqlite` (`v1.64.x`) WAL store, worker pool, SSE, OpenAPI 3.1 | Complete |
 | **Phase 3** | `web/` — React `19.3` + TypeScript `6.0` + Vite `8.4` + Tailwind CSS `4` operator dashboard + single-container `Dockerfile` | Complete |
-| **Phase 4** | End-to-end integration tests, performance report, final docs | Planned |
+| **Phase 4** | End-to-end integration tests ([e2e_test.go](internal/api/e2e_test.go)), performance & memory report ([PERFORMANCE.md](PERFORMANCE.md)), final docs | Complete |
+
+## Repository Layout
+
+```text
+├── pkg/sift/            # Stdlib-only streaming JSON carver, key extractor, fuzz & bench tests
+├── cmd/siftd/           # HTTP server entrypoint + CLI flags / env configuration
+├── internal/
+│   ├── ingest/          # Streaming spoolers (octet-stream, multipart, length-prefixed framed)
+│   ├── pipeline/        # Bounded worker pool, SSE EventBroker, Metrics, HexContext capture
+│   ├── store/           # Store interface + pure-Go SQLite WAL persistence
+│   └── api/             # Stdlib ServeMux handlers, auth, CORS, rate limiter, SPA static serving, E2E tests
+├── api/                 # Embedded OpenAPI 3.1 spec + Swagger UI (/docs)
+├── web/                 # React 19.3 + TypeScript 6.0 + Vite 8.4 + Tailwind CSS 4 operator workbench
+├── samples/             # Proposal fixtures (payload-a/b/c.bin) + design-decision edge cases
+├── ARCHITECTURE.md      # Diagrams, package maps, and 9-code diagnostic reference
+├── DECISIONS.md         # Trade-off log (flat keys, single-pass scanning, normalized SQLite schema)
+├── API.md               # HTTP API walkthrough & curl examples
+├── PERFORMANCE.md       # Benchmark, memory footprint, and 1.3M-run fuzz report
+└── AGENT.md             # Go & Frontend coding, linting, and testing standards
+```
 
 ## Requirements
 
