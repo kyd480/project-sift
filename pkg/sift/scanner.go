@@ -91,6 +91,7 @@ func (e *Extractor) extract(ctx context.Context, r io.Reader, onCommit func(star
 	var lastProgressBytes int64
 	var bytesSinceCtxCheck int64
 	foundValidObject := false
+	totalKeysLimitNotified := false
 
 	reportProgress := func(force bool) {
 		if opts.OnProgress == nil {
@@ -161,12 +162,31 @@ func (e *Extractor) extract(ctx context.Context, r io.Reader, onCommit func(star
 		}
 
 		if outcome.ok {
-			for _, k := range outcome.keys.list {
-				globalKeys.Add(k)
-			}
 			foundValidObject = true
 			if onCommit != nil {
 				onCommit(startOffset, outcome.endOffset)
+			}
+			for _, k := range outcome.keys.list {
+				if _, exists := globalKeys.seen[k]; exists {
+					continue
+				}
+				if globalKeys.Len() >= opts.MaxTotalKeys {
+					if !totalKeysLimitNotified {
+						totalKeysLimitNotified = true
+						if len(res.Diagnostics) < opts.MaxDiagnostics {
+							res.Diagnostics = append(res.Diagnostics, Diagnostic{
+								Code:           DiagKeyLimitExceeded,
+								Offset:         outcome.endOffset,
+								CandidateStart: startOffset,
+								Message:        fmt.Sprintf("payload exceeded max total unique keys (%d)", opts.MaxTotalKeys),
+							})
+						} else {
+							res.Stats.SuppressedDiagnostics++
+						}
+					}
+					break
+				}
+				globalKeys.Add(k)
 			}
 			continue
 		}

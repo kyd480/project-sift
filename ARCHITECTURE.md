@@ -119,7 +119,31 @@ Keys extracted while scanning a candidate are added only to a candidate-local `d
 | `MaxStringBytes` | `64 MiB` | Multi-gigabyte string value DoS | `string_too_large` |
 | `MaxNumberBytes` | `1024` | Unbounded numeric token scanning | `malformed_json` |
 | `MaxKeysPerDoc` | `100,000` | Unique-key map explosion in one object | `key_limit_exceeded` |
+| `MaxTotalKeys` | `100,000` | Unbounded `globalKeys` growth across many distinct small objects | `key_limit_exceeded` |
 | `MaxDiagnostics` | `100` | Diagnostic slice OOM on repeated malformed inputs (`SuppressedDiagnostics` tracks overflow) | *(caps `Diagnostics`)* |
+
+### 4.6 Diagnostic Codes & Recording Mechanism
+
+To satisfy *"we should know when extraction fails and why"* without flooding operators on binary framing bytes, diagnostics follow a 4-step lifecycle:
+
+1. **Stage & Rollback**: Whenever `{` is scanned, keys go into a temporary candidate-local `docKeys` set. If parsing fails anywhere before the closing `}`, `docKeys` is discarded so partial keys never leak into `Result.Keys`.
+2. **Noise Filtering (`plausibleJSON`)**: Failures before a candidate parses `"key":` are treated as binary false starts (`FalseStartsSkipped++`). A `Diagnostic` entry is recorded only when a candidate already passed `"key":` (`plausibleJSON = true`), hit EOF mid-key (`{"ord`), or breached a safety guardrail.
+3. **Peek-Before-Fail & Bounding**: The scanner leaves the cursor unconsumed at the offending byte (`Offset`) alongside the candidate's opening `{` (`CandidateStart`), caps stored entries at `MaxDiagnostics` (`100`), and counts any overflow in `Stats.SuppressedDiagnostics`.
+4. **Hex Context Capture (`siftd`)**: Right after `pkg/sift` finishes a spooled file — and immediately before deleting the raw file — the pipeline seeks to each diagnostic's `Offset` and captures `±32` bytes (`HexContext`) into SQLite so the dashboard can highlight both `CandidateStart` and the exact failure byte.
+
+#### Diagnostic Code Reference ([types.go](pkg/sift/types.go#L8-L18))
+
+| Category | Code | Trigger Condition | Triggering Guardrail / Input Example |
+| :--- | :--- | :--- | :--- |
+| **Whole-File Outcomes** | `empty_payload` | Uploaded/read payload contains `0` bytes | `""` (`CandidateStart: -1`) |
+| **Whole-File Outcomes** | `no_json_found` | Stream reached EOF with zero valid `{...}` objects committed and no other diagnostic emitted | Pure binary bytes, `{BB`, or `[]` (`CandidateStart: -1`) |
+| **JSON Syntax Failures** | `truncated_json` | Stream hit EOF before an open JSON object closed cleanly | `{"ord` or `{"outer":{"inner":1}` (EOF) |
+| **JSON Syntax Failures** | `malformed_json` | Plausible JSON (`"key":` seen) broke RFC 8259 grammar or exceeded `MaxNumberBytes` | `{"a":1,}`, `{"a":01}`, `{"a":"\q"}`, raw `< 0x20` byte in string |
+| **JSON Syntax Failures** | `invalid_utf8` | Invalid UTF-8 leading byte or continuation byte inside a JSON string | `{"a":"\xFF"}` or `{"a":"\xC2{"b":2}` |
+| **Safety Guardrails** | `depth_limit_exceeded` | Object/array nesting exceeded `MaxDepth` (`64`) | 80 nested `{"d":...}` objects |
+| **Safety Guardrails** | `key_too_large` | Single JSON key exceeded `MaxKeyBytes` (`64 KiB`) | Key literal longer than `65,536` bytes |
+| **Safety Guardrails** | `string_too_large` | Single JSON string value exceeded `MaxStringBytes` (`64 MiB`) | String value longer than `67,108,864` bytes |
+| **Safety Guardrails** | `key_limit_exceeded` | Distinct keys exceeded `MaxKeysPerDoc` (`100,000`) in one object or `MaxTotalKeys` (`100,000`) across the payload | Object or stream with `100,001+` unique keys |
 
 ---
 

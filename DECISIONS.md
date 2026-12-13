@@ -14,21 +14,24 @@
 
 ---
 
-## D2. Top-Level `{` Scanning Only & Omitting JSON Document Counts
+## D2. Single-Pass Top-Level `{` Scanning (No Speculative Rewind)
 
-* **Decision**: The outer binary scanner starts candidate JSON parsing **only** at `{` (`0x7B`) bytes and reports deduplicated `keys` without exposing a "carved JSON document count" or byte-range document list.
+* **Decision**: The outer binary scanner starts candidate JSON parsing **only** at `{` (`0x7B`) bytes and reads the stream strictly forward in a single pass (`byteWindow` keeps only a 1-byte `PeekByte` lookahead — no rewind buffer or backtracking).
 * **Why**:
-  1. **Eliminates rewind complexity**: Previously, starting on `[` (`0x5B`) to wrap `[{"id":1}]` as `[].id` required a rewind buffer, `Mark`/`ClearMark`/`RewindTo`, rewind budgets, and `rewind_budget_exhausted` handling whenever a stray `[` framing byte preceded a valid object (`\x00[{"orderId":"1"}\x00`). Scanning only at `{` makes `byteWindow` strictly single-pass (`O(1)` memory) while still validating nested arrays inside objects and recovering keys from top-level arrays of objects (`[{"id":1},{"name":"a"}]` → `["id", "name"]`) and stray `[` noise on the first pass.
-  2. **Avoids inaccurate document counts**: Under `{`-only scanning, a single top-level JSON array like `[{}, {}]` would be carved as two separate `{}` objects rather than 1 array document. Rather than surface a misleading or inaccurate `documentsFound` metric to operators, Project Sift omits document-count tracking altogether and focuses cleanly on the Proposal's core contract: **keys** + **diagnostics**.
-* **Trade-Off**: Empty/primitive-only root arrays (`[]`, `[1,2,3]`) are silently skipped as binary noise (never falsely emitting a valid document), while `[{"a":1},{"b":2}]` extracts `["a", "b"]`.
+  * **Strict $O(1)$ memory and $O(n)$ worst-case runtime**: Every byte in the stream is visited once. Nested arrays inside objects (`{"items":[{"sku":"A"}]}`), top-level arrays of objects (`[{"id":1},{"name":"a"}]` → `["id", "name"]`), and stray `[` bytes before an object (`\x00[{"orderId":"1"}\x00`) all parse cleanly on the first pass without pinning a rewind window.
+  * **Avoids rewind complexity**: Introducing speculative backtracking requires retaining a sliding history window (`MaxRewindBytes`), explicit `Mark`/`ClearMark`/`RewindTo` cursors, linear rewind budgets to prevent $O(n^2)$ backtracking attacks (e.g., `{"{"{"...`), and a `rewind_budget_exhausted` failure mode — significant parser complexity for a rare framing edge case.
+* **Trade-Off — Rare `{"noise{"ok":1}` Framing Collision**:
+  * Because `{` is a legal character *inside* a JSON string key (for example `{"a{b":1}`), a single-pass scanner cannot know in advance whether random binary framing containing `0x7B 0x22` (`{"`) followed by printable ASCII bytes — e.g. `{"AB{"ok":1}` — is a real key containing `{` or binary noise immediately preceding a valid object.
+  * As `readJSONString` reads `"AB{`, it consumes past `{` until it hits the opening `"` of `"ok"`, treats that quote as closing the fake key `"AB{"`, and then fails expecting `:`. Without rewinding back to the inner `{`, `{"ok":1}` is swallowed (yielding 0 keys and 0 diagnostics because `:` was never reached). *(Note: if any control byte `< 0x20` or invalid UTF-8 byte separates `{"` from `{"ok":1}`, the scanner fails immediately via Peek-Before-Fail and still recovers `{"ok":1}`.)*
+  * **Side effects on arrays and empty objects**: Empty/primitive-only root arrays (`[]`, `[1,2,3]`) are silently skipped as non-`{` bytes, while explicit empty objects (`{}`) remain valid RFC 8259 JSON (`Keys: []`, 0 diagnostics).
 
 ---
 
 ## D3. Best-Effort Valid-Object Carving (Zero Schema Pollution)
 
-* **Decision**: Keys read while scanning a candidate `{...}` are staged in candidate-local `docKeys` and committed to `Result.Keys` **only** when the root object closes cleanly as valid RFC 8259 JSON.
-* **Why**: If an outer object is truncated or corrupt (`{"test":{"orderId":"A1B2-9F"}\xEF...`), extracting `"orderId"` from the inner object would pollute downstream schema catalogs with partial keys detached from their true parent context (`test`).
-* **Trade-Off**: Broken fragments are isolated and discarded, recorded in `Diagnostics` with byte offsets, and scanning continues immediately after the failure so subsequent valid objects in the same payload are still recovered.
+* **Decision**: Keys read while scanning a candidate `{...}` are staged in candidate-local `docKeys` and committed to `Result.Keys` **only** when the root object closes cleanly as valid RFC 8259 JSON. Diagnostic recording requires reaching `"key":` (`plausibleJSON = true`), hitting EOF mid-key (`{"ord`), or breaching a guardrail.
+* **Why**: If an outer object is truncated or corrupt (`{"test":{"orderId":"A1B2-9F"}\xEF...`), extracting `"orderId"` from the inner object would pollute downstream schema catalogs with partial keys detached from their true parent context (`test`). Meanwhile, the `"key":` threshold prevents random `0x7B` bytes in binary headers (which occur ~1/256 bytes, e.g., `{BB`) from flooding diagnostics.
+* **Trade-Off**: Broken fragments are isolated and discarded, recorded in `Diagnostics` with byte offsets (and `±32`-byte `HexContext` when run through `siftd`), and scanning continues immediately after the failure so subsequent valid objects in the same payload are still recovered. Failing before `:` (e.g., `{"ord" "val"}` missing a colon) increments `Stats.FalseStartsSkipped` rather than emitting a diagnostic. See [ARCHITECTURE.md Section 4.6](ARCHITECTURE.md#46-diagnostic-codes--recording-mechanism) for the full mechanism and all 9 tracked diagnostic codes (`empty_payload`, `no_json_found`, `truncated_json`, `malformed_json`, `invalid_utf8`, `depth_limit_exceeded`, `key_too_large`, `string_too_large`, `key_limit_exceeded`).
 
 ---
 
@@ -42,7 +45,7 @@
 ## D5. Bounded Memory, Disk Spooling & Immediate Cleanup
 
 * **Decision**:
-  * **In-process (`pkg/sift`)**: Pure Go standard library only, `64 KiB` sliding `byteWindow`, iterative parser stack (`MaxDepth: 64`), zero-allocation value skipping, and zero-allocation fast rejection on binary `{` storms.
+  * **In-process (`pkg/sift`)**: Pure Go standard library only, `64 KiB` sliding `byteWindow`, iterative parser stack (`MaxDepth: 64`), per-object (`MaxKeysPerDoc: 100,000`) and payload-wide (`MaxTotalKeys: 100,000`) unique-key bounds so even 500,000 tiny 1-key objects cannot cause unbounded map growth, zero-allocation value skipping, and zero-allocation fast rejection on binary `{` storms.
   * **Service (`cmd/siftd`)**: Incoming `POST /v1/batches` uploads (`octet-stream`, `multipart/form-data`, or `application/vnd.ripsim.framed`) stream directly to `data/spool/{batchId}/{idx}.bin` rather than buffering in RAM (`io.ReadAll` is forbidden). After extraction finishes, workers capture a compact `±32`-byte `HexContext` window around each diagnostic offset, persist results in SQLite WAL (`modernc.org/sqlite`), and **immediately delete** the raw spool file.
 * **Why**: Keeps memory and disk usage bounded even on 100+ MiB streams and `$0` free-tier container limits (`512 MB` RAM).
 
@@ -51,7 +54,7 @@
 ## D6. 3-State Batch Lifecycle, Backpressure & Free-Tier Deployment
 
 * **Decision**:
-  * **3 Batch States (`busy | completed | failed`)**: Partner payloads containing malformed/truncated JSON complete normally as `completed` with `diagnosticsCount > 0`; `failed` is reserved for unrecoverable system/I/O failures.
+  * **3 Batch States (`busy | completed | failed`)**: Partner payloads containing malformed/truncated JSON complete normally as `completed` with `diagnosticsCount > 0` (cataloged in [ARCHITECTURE.md Section 4.6](ARCHITECTURE.md#46-diagnostic-codes--recording-mechanism)); `failed` is reserved for unrecoverable system/I/O failures.
   * **Backpressure**: Bounded worker queue (`64`) returns `503 Service Unavailable` (`Retry-After: 2`) when full; optional per-IP token-bucket limiter returns `429 Too Many Requests` (`Retry-After`).
   * **Single-Container Packaging**: `siftd` embeds OpenAPI 3.1 + Swagger UI (`/docs`), serves the built React `19.3` dashboard (`/`) via `-static-dir`, streams live batch updates via SSE with automatic HTTP polling fallback, and runs as non-root `gcr.io/distroless/static-debian13:nonroot`.
 

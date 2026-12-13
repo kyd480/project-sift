@@ -121,6 +121,28 @@ func TestAdversarialKeyExplosion(t *testing.T) {
 	}
 }
 
+func TestAdversarialGlobalKeyExplosion(t *testing.T) {
+	const capKeys = 500
+	var sb strings.Builder
+	for i := range capKeys + 100 {
+		sb.WriteString(`{"k`)
+		sb.WriteString(strconv.Itoa(i))
+		sb.WriteString(`":1}`)
+	}
+
+	ext := NewExtractor(Options{MaxTotalKeys: capKeys})
+	res, err := ext.ExtractBytes(t.Context(), []byte(sb.String()))
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if len(res.Keys) != capKeys {
+		t.Fatalf("len(Keys) = %d, want %d", len(res.Keys), capKeys)
+	}
+	if len(res.Diagnostics) != 1 || res.Diagnostics[0].Code != DiagKeyLimitExceeded {
+		t.Fatalf("expected 1 DiagKeyLimitExceeded, got %+v", res.Diagnostics)
+	}
+}
+
 func TestAdversarialDiagnosticFlood(t *testing.T) {
 	const repeats = 5_000
 	payload := bytes.Repeat([]byte("{\"a\":\xFF"), repeats)

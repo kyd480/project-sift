@@ -67,6 +67,7 @@ type Options struct {
 	MaxNumberBytes   int64
 	MaxDiagnostics   int
 	MaxKeysPerDoc    int
+	MaxTotalKeys     int
 	ReadBufferSize   int
 	ProgressInterval int64
 	OnProgress       ProgressFunc
@@ -82,6 +83,7 @@ func DefaultOptions() Options {
 		MaxNumberBytes:   1024,
 		MaxDiagnostics:   100,
 		MaxKeysPerDoc:    100_000,
+		MaxTotalKeys:     100_000,
 		ReadBufferSize:   64 * 1024,
 		ProgressInterval: 1024 * 1024,
 	}
@@ -106,6 +108,9 @@ func normalizeOptions(opts Options) Options {
 	}
 	if opts.MaxKeysPerDoc <= 0 {
 		opts.MaxKeysPerDoc = def.MaxKeysPerDoc
+	}
+	if opts.MaxTotalKeys <= 0 {
+		opts.MaxTotalKeys = def.MaxTotalKeys
 	}
 	if opts.ReadBufferSize <= 0 {
 		opts.ReadBufferSize = def.ReadBufferSize

@@ -42,7 +42,7 @@ Follow [Effective Go](https://go.dev/doc/effective_go) and [Go Code Review Comme
 * **Bounded Memory & CPU**:
   * Never call `io.ReadAll` on partner payloads. Always stream incrementally with bounded buffers.
   * Avoid recursion on untrusted input depth; use explicit iterative stacks bounded by `Options.MaxDepth`.
-  * Enforce all configured limits (`MaxDepth`, `MaxKeyBytes`, `MaxStringBytes`, `MaxNumberBytes`, `MaxKeysPerDoc`, `MaxDiagnostics`).
+  * Enforce all configured limits (`MaxDepth`, `MaxKeyBytes`, `MaxStringBytes`, `MaxNumberBytes`, `MaxKeysPerDoc`, `MaxTotalKeys`, `MaxDiagnostics`).
   * Avoid per-byte or per-false-start heap allocations on hot paths (preserve zero-alloc false-start rejection).
 * **Bounded Concurrency (Phase 2+)**: Use bounded worker pools, explicit timeouts on HTTP servers/clients (`ReadHeaderTimeout`, `IdleTimeout`), and cancel/drain goroutines cleanly on shutdown.
 

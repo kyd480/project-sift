@@ -47,9 +47,9 @@ const DIAGNOSTIC_META: Record<string, DiagnosticGuide> = {
       'A JSON string exceeded MaxStringBytes (64 MiB). The candidate was aborted to keep streaming memory bounded.',
   },
   key_limit_exceeded: {
-    title: 'Unique Key Cap Reached in Document',
+    title: 'Unique Key Cap Reached',
     impact:
-      'A single candidate exceeded MaxKeysPerDoc (100,000 keys) and was aborted to prevent unbounded map growth.',
+      'Extracted keys exceeded MaxKeysPerDoc or MaxTotalKeys (100,000 unique keys). Additional new keys were skipped to keep memory strictly bounded.',
   },
   no_json_found: {
     title: 'No Valid JSON Objects Found',
